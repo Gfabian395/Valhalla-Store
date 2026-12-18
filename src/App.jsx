@@ -7,6 +7,7 @@ import { CatalogoPublico } from './pages/CatalogoPublico'; // 🟢 Vista públic
 import { auth } from './services/firebase';
 import { signOut, onAuthStateChanged } from 'firebase/auth';
 import { obtenerTemaComercio } from './utils/temasComercio';
+import { Demo } from './pages/Demo';
 
 const leerColorTemaGuardado = () => {
   try {
@@ -64,6 +65,9 @@ function App() {
           {/* 🟢 Ruta pública exclusiva para los clientes que escanean el código QR del folleto */}
           <Route path="/store/:storeId" element={<CatalogoPublico />} />
 
+          {/* 🟡 Ruta Demo temporal (1 hora, sin Firebase ni login) */}
+          <Route path="/demo" element={<Demo />} />
+
           {/* Rutas administrativas del comerciante (envueltas en MainLayout con autenticación y setup) */}
           <Route
             path="/*"
@@ -84,6 +88,7 @@ function App() {
           />
         </Routes>
       </Router>
+
     </CartProvider>
   );
 }
