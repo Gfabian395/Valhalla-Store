@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ProductCard } from '../components/store/ProductCard';
 import { CategoryNav } from '../components/store/CategoryNav';
 import { db } from '../services/firebase';
@@ -10,6 +10,7 @@ import {
   getDoc,
   updateDoc,
   deleteDoc,
+  runTransaction,
   serverTimestamp
 } from 'firebase/firestore';
 import { LISTA_TEMAS_COMERCIO, obtenerTemaComercio } from '../utils/temasComercio';
@@ -23,7 +24,6 @@ const CLAVES_BASE_FICHA = ['marca', 'material', 'medidas'];
 
 const estadoInicialProducto = (categoriaSugerida = '') => ({
   nombre: '',
-  precioAnterior: '',
   precioOferta: '',
   imagen: '',
   imagenes: [],
@@ -37,6 +37,7 @@ const estadoInicialProducto = (categoriaSugerida = '') => ({
   disponibilidad: 'normal', // 'normal' | 'con_stock' | 'por_pedido'
   stock: '',
   stockPorTalle: {}, // { L: 2, XL: 1 }
+  precioPorTalle: {}, // { L: 85000, XXL: 95000 }
   demoraPedido: '',
   usaTalles: false,
   tallesInput: '',
@@ -52,6 +53,38 @@ const parsearTallesTexto = (texto) =>
     .split(',')
     .map((t) => t.trim())
     .filter(Boolean);
+
+const normalizarTalle = (valor) => String(valor || '').trim().toLowerCase();
+
+const extraerTalleDesdeTexto = (texto) => {
+  const match = String(texto || '').match(/\(talle:\s*([^)]+)\)/i);
+  return match ? match[1].trim() : '';
+};
+
+const limpiarNombreProducto = (texto) =>
+  String(texto || '')
+    .replace(/\s*\(talle:\s*[^)]+\)\s*/gi, '')
+    .trim()
+    .toLowerCase();
+
+const buscarClaveTalleEnMapa = (mapa, talleBuscado) => {
+  if (!mapa || typeof mapa !== 'object') return null;
+  if (Object.prototype.hasOwnProperty.call(mapa, talleBuscado)) return talleBuscado;
+  const target = normalizarTalle(talleBuscado);
+  return Object.keys(mapa).find((k) => normalizarTalle(k) === target) || null;
+};
+
+const parsearDuracionHHMM = (valor) => {
+  const limpio = String(valor || '').trim();
+  const partes = limpio.split(':');
+  if (partes.length === 2) {
+    const horas = Math.max(0, Math.min(99, parseInt(partes[0], 10) || 0));
+    const minutos = Math.max(0, Math.min(59, parseInt(partes[1], 10) || 0));
+    return (horas * 3600 + minutos * 60) * 1000;
+  }
+  const horasDecimal = Math.max(0, Number(limpio) || 0);
+  return Math.round(horasDecimal * 3600 * 1000);
+};
 
 const comprimirImagenEnNavegador = (
   file,
@@ -250,16 +283,18 @@ export const Home = ({ vistaAdmin }) => {
   const [loading, setLoading] = useState(true);
   const [filtroCat, setFiltroCat] = useState('Todos');
   const [busqueda, setBusqueda] = useState('');
+  const [procesandoPedidoId, setProcesandoPedidoId] = useState(null);
 
-  // Control de cuenta regresiva para Oferta Relámpago (Solo de Contado)
-  const [horasRelampagoInput, setHorasRelampagoInput] = useState('3');
+  // Control de cuenta regresiva en formato HH:MM para Oferta Relámpago (Solo de Contado)
+  const [duracionRelampagoHHMM, setDuracionRelampagoHHMM] = useState('03:00');
   const [relampagoExpiraEn, setRelampagoExpiraEn] = useState(null);
   const [ahoraMs, setAhoraMs] = useState(() => Date.now());
+  const limpiezaVencidaEnCursoRef = useRef(false);
 
   // Modales rápidos al pasar un producto a Relámpago o a Outlet
   const [modalRelampagoProd, setModalRelampagoProd] = useState(null);
   const [precioRelampagoInput, setPrecioRelampagoInput] = useState('');
-  const [horasModalRelampago, setHorasModalRelampago] = useState('3');
+  const [duracionModalRelampagoHHMM, setDuracionModalRelampagoHHMM] = useState('03:00');
   const [guardandoRapido, setGuardandoRapido] = useState(false);
 
   const [modalOutletProd, setModalOutletProd] = useState(null);
@@ -306,10 +341,74 @@ export const Home = ({ vistaAdmin }) => {
     return () => clearInterval(timer);
   }, []);
 
-  const relampagoActivo = Boolean(relampagoExpiraEn && Number(relampagoExpiraEn) > ahoraMs);
+  const relampagoExpiraNum = relampagoExpiraEn ? Number(relampagoExpiraEn) : 0;
+  const relampagoActivo = Boolean(relampagoExpiraNum && relampagoExpiraNum > ahoraMs);
   const tiempoRestanteRelampago = relampagoActivo
-    ? formatearRestante(Number(relampagoExpiraEn) - ahoraMs)
+    ? formatearRestante(relampagoExpiraNum - ahoraMs)
     : '00:00:00';
+
+  const limpiarProductosRelampagoVencidos = async (listaActual, limpiarExpiracion = true) => {
+    if (limpiezaVencidaEnCursoRef.current) return;
+    limpiezaVencidaEnCursoRef.current = true;
+
+    try {
+      const afectados = (listaActual || []).filter((p) => esProductoRelampagoMarcado(p));
+      const payloadLimpio = {
+        tipoPromo: 'oferta',
+        enRelampago: false,
+        soloContado: false,
+        precioRelampago: null,
+        etiqueta: 'OFERTA'
+      };
+
+      if (storeId && afectados.length > 0) {
+        await Promise.all(
+          afectados.map((p) =>
+            updateDoc(doc(db, 'comercios', storeId, 'productos', p.id), payloadLimpio).catch(
+              (err) => console.warn('No se pudo limpiar promo vencida:', p.id, err)
+            )
+          )
+        );
+      }
+
+      if (afectados.length > 0) {
+        setProductos((prev) =>
+          prev.map((p) =>
+            esProductoRelampagoMarcado(p) ? { ...p, ...payloadLimpio } : p
+          )
+        );
+      }
+
+      if (limpiarExpiracion) {
+        setRelampagoExpiraEn(null);
+        const comercioActual = (() => {
+          try {
+            return JSON.parse(localStorage.getItem('valhalla_comercio')) || {};
+          } catch {
+            return {};
+          }
+        })();
+        localStorage.setItem(
+          'valhalla_comercio',
+          JSON.stringify({ ...comercioActual, relampagoExpiraEn: null })
+        );
+        if (storeId) {
+          await updateDoc(doc(db, 'comercios', storeId), {
+            relampagoExpiraEn: null
+          }).catch(() => {});
+        }
+      }
+    } finally {
+      limpiezaVencidaEnCursoRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (!relampagoExpiraNum) return;
+    if (ahoraMs >= relampagoExpiraNum) {
+      limpiarProductosRelampagoVencidos(productos, true);
+    }
+  }, [ahoraMs, relampagoExpiraNum, productos]);
 
   const categoriasParaNav = [{ id: '__todos__', nombre: 'Todos' }, ...categoriasDocs];
   const categoriasEditables = categoriasDocs.map((c) => c.nombre).filter(Boolean);
@@ -327,6 +426,7 @@ export const Home = ({ vistaAdmin }) => {
       setLoading(true);
       setBannerError(false);
 
+      let expiraActual = null;
       const comercioDocRef = doc(db, 'comercios', storeId);
       const comercioSnap = await getDoc(comercioDocRef);
       if (comercioSnap.exists()) {
@@ -338,7 +438,7 @@ export const Home = ({ vistaAdmin }) => {
           ''
         ).trim();
         const temaActual = dataComercio.colorTema || comercioGuardado.colorTema || 'emerald';
-        const expiraActual = dataComercio.relampagoExpiraEn || null;
+        expiraActual = dataComercio.relampagoExpiraEn || null;
         setBannerComercio(urlActual);
         setColorTema(temaActual);
         setRelampagoExpiraEn(expiraActual);
@@ -353,16 +453,43 @@ export const Home = ({ vistaAdmin }) => {
           })
         );
       } else {
+        expiraActual = comercioGuardado.relampagoExpiraEn || null;
         setBannerComercio((comercioGuardado.bannerUrl || comercioGuardado.banner || '').trim());
         setColorTema(comercioGuardado.colorTema || 'emerald');
-        setRelampagoExpiraEn(comercioGuardado.relampagoExpiraEn || null);
+        setRelampagoExpiraEn(expiraActual);
       }
 
       const prodSnapshot = await getDocs(collection(db, 'comercios', storeId, 'productos'));
-      const listaProds = prodSnapshot.docs.map((item) => ({
+      let listaProds = prodSnapshot.docs.map((item) => ({
         id: item.id,
         ...item.data()
       }));
+
+      if (expiraActual && Number(expiraActual) <= Date.now()) {
+        const payloadLimpio = {
+          tipoPromo: 'oferta',
+          enRelampago: false,
+          soloContado: false,
+          precioRelampago: null,
+          etiqueta: 'OFERTA'
+        };
+        const vencidos = listaProds.filter((p) => esProductoRelampagoMarcado(p));
+        if (vencidos.length > 0) {
+          await Promise.all(
+            vencidos.map((p) =>
+              updateDoc(doc(db, 'comercios', storeId, 'productos', p.id), payloadLimpio).catch(
+                () => {}
+              )
+            )
+          );
+          listaProds = listaProds.map((p) =>
+            esProductoRelampagoMarcado(p) ? { ...p, ...payloadLimpio } : p
+          );
+        }
+        await updateDoc(comercioDocRef, { relampagoExpiraEn: null }).catch(() => {});
+        setRelampagoExpiraEn(null);
+      }
+
       setProductos(listaProds);
 
       const catSnapshot = await getDocs(collection(db, 'comercios', storeId, 'categorias'));
@@ -424,8 +551,9 @@ export const Home = ({ vistaAdmin }) => {
 
   const handleIniciarRelampago = async (e) => {
     e.preventDefault();
-    const horas = Math.max(0.1, Number(horasRelampagoInput) || 3);
-    const nuevaExpiracion = Date.now() + Math.round(horas * 3600 * 1000);
+    const msDuracion = parsearDuracionHHMM(duracionRelampagoHHMM);
+    const duracionFinalMs = msDuracion > 0 ? msDuracion : 60 * 1000;
+    const nuevaExpiracion = Date.now() + duracionFinalMs;
     try {
       await actualizarExpiracionRelampago(nuevaExpiracion);
     } catch (error) {
@@ -435,7 +563,7 @@ export const Home = ({ vistaAdmin }) => {
 
   const handleFinalizarRelampago = async () => {
     try {
-      await actualizarExpiracionRelampago(null);
+      await limpiarProductosRelampagoVencidos(productos, true);
     } catch (error) {
       console.error('Error al finalizar oferta relámpago:', error);
     }
@@ -531,7 +659,7 @@ export const Home = ({ vistaAdmin }) => {
         ? String(product.precioRelampago)
         : String(product.precioOferta || '')
     );
-    setHorasModalRelampago(horasRelampagoInput || '3');
+    setDuracionModalRelampagoHHMM(duracionRelampagoHHMM || '03:00');
   };
 
   const handleConfirmarRelampago = async (e) => {
@@ -559,12 +687,11 @@ export const Home = ({ vistaAdmin }) => {
         prev.map((p) => (p.id === modalRelampagoProd.id ? { ...p, ...actualizado } : p))
       );
 
-      if (!relampagoActivo) {
-        const horas = Math.max(0.1, Number(horasModalRelampago) || 3);
-        const expDefault = Date.now() + Math.round(horas * 3600 * 1000);
-        setHorasRelampagoInput(String(horas));
-        await actualizarExpiracionRelampago(expDefault);
-      }
+      const duracionStr = duracionModalRelampagoHHMM || duracionRelampagoHHMM || '03:00';
+      const msDuracion = parsearDuracionHHMM(duracionStr);
+      const nuevaExpiracion = Date.now() + (msDuracion > 0 ? msDuracion : 60 * 1000);
+      setDuracionRelampagoHHMM(duracionStr);
+      await actualizarExpiracionRelampago(nuevaExpiracion);
 
       setModalRelampagoProd(null);
     } catch (error) {
@@ -591,95 +718,123 @@ export const Home = ({ vistaAdmin }) => {
     }
   };
 
-  const devolverStockPorPedidoRechazado = async (pedido) => {
-    if (!storeId || !Array.isArray(pedido?.items) || pedido.items.length === 0) return;
+  const resolverIdProducto = (item) => {
+    if (item?.id) return item.id;
+    const nombreLimpio = limpiarNombreProducto(item?.nombreBase || item?.nombre);
+    if (!nombreLimpio) return null;
+    const encontrado = productos.find(
+      (p) => limpiarNombreProducto(p.nombre) === nombreLimpio
+    );
+    return encontrado?.id || null;
+  };
 
-    const planDevolucion = new Map();
+  const descontarStockPorPedidoVendido = async (pedido) => {
+    if (!storeId || !Array.isArray(pedido?.items) || pedido.items.length === 0) return;
+    if (pedido.stockDescontado) return;
+
+    const planDescuento = new Map();
     for (const it of pedido.items) {
-      if (it?.id && Number(it?.cantidad) > 0) {
-        const cant = Number(it.cantidad);
-        const entrada = planDevolucion.get(it.id) || { total: 0, porTalle: new Map() };
-        entrada.total += cant;
-        if (it.talle) {
-          entrada.porTalle.set(it.talle, (entrada.porTalle.get(it.talle) || 0) + cant);
-        }
-        planDevolucion.set(it.id, entrada);
+      const productId = resolverIdProducto(it);
+      const cant = Number(it?.cantidad) || 0;
+      if (!productId || cant <= 0) continue;
+
+      const talleDetectado = it?.talle || extraerTalleDesdeTexto(it?.nombre);
+      const entrada = planDescuento.get(productId) || { total: 0, porTalle: new Map() };
+      entrada.total += cant;
+      if (talleDetectado) {
+        const keyNorm = normalizarTalle(talleDetectado);
+        entrada.porTalle.set(keyNorm, (entrada.porTalle.get(keyNorm) || 0) + cant);
       }
+      planDescuento.set(productId, entrada);
     }
 
-    for (const [productId, info] of planDevolucion.entries()) {
+    for (const [productId, info] of planDescuento.entries()) {
       const prodRef = doc(db, 'comercios', storeId, 'productos', productId);
-      try {
-        const snap = await getDoc(prodRef);
-        if (!snap.exists()) continue;
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(prodRef);
+        if (!snap.exists()) return;
         const dataProd = snap.data();
-        if (dataProd.disponibilidad !== 'con_stock') continue;
+        if (dataProd.disponibilidad !== 'con_stock') return;
 
         if (
           dataProd.stockPorTalle &&
           typeof dataProd.stockPorTalle === 'object' &&
           info.porTalle.size > 0
         ) {
-          const restauradoPorTalle = { ...dataProd.stockPorTalle };
+          const actualizadoPorTalle = { ...dataProd.stockPorTalle };
           let sumaTotal = 0;
 
-          for (const [claveTalle, valorActual] of Object.entries(restauradoPorTalle)) {
-            const sumar = info.porTalle.get(claveTalle) || 0;
-            const nuevoValor = Math.max(0, (Number(valorActual) || 0) + sumar);
-            restauradoPorTalle[claveTalle] = nuevoValor;
-            sumaTotal += nuevoValor;
+          for (const [talleNorm, restar] of info.porTalle.entries()) {
+            const claveReal = buscarClaveTalleEnMapa(actualizadoPorTalle, talleNorm);
+            if (claveReal) {
+              actualizadoPorTalle[claveReal] = Math.max(
+                0,
+                (Number(actualizadoPorTalle[claveReal]) || 0) - restar
+              );
+            }
           }
 
-          await updateDoc(prodRef, {
-            stockPorTalle: restauradoPorTalle,
+          for (const val of Object.values(actualizadoPorTalle)) {
+            sumaTotal += Math.max(0, Number(val) || 0);
+          }
+
+          transaction.update(prodRef, {
+            stockPorTalle: actualizadoPorTalle,
             stock: sumaTotal
           });
-          setProductos((prev) =>
-            prev.map((p) =>
-              p.id === productId
-                ? { ...p, stockPorTalle: restauradoPorTalle, stock: sumaTotal }
-                : p
-            )
-          );
         } else if (dataProd.stock !== null && dataProd.stock !== undefined) {
           const stockActual = Math.max(0, Number(dataProd.stock) || 0);
-          const nuevoStock = stockActual + info.total;
-          await updateDoc(prodRef, { stock: nuevoStock });
-          setProductos((prev) =>
-            prev.map((p) => (p.id === productId ? { ...p, stock: nuevoStock } : p))
-          );
+          transaction.update(prodRef, { stock: Math.max(0, stockActual - info.total) });
         }
-      } catch (err) {
-        console.warn('No se pudo devolver el stock del producto:', productId, err);
-      }
+      });
     }
   };
 
-  const handleActualizarEstadoPedido = async (pedido, nuevoEstado) => {
-    if (!storeId || !pedido?.id) return;
-    const estadoAnterior = pedido.estado || (pedido.atendido ? 'vendido' : 'pendiente');
-    const estadoFinal = estadoAnterior === nuevoEstado ? 'pendiente' : nuevoEstado;
+  const handleResolverPedido = async (pedido, nuevoEstado) => {
+    if (!storeId || !pedido?.id || procesandoPedidoId) return;
+    setProcesandoPedidoId(pedido.id);
 
     try {
-      await updateDoc(doc(db, 'comercios', storeId, 'pedidos', pedido.id), {
-        estado: estadoFinal,
-        atendido: estadoFinal === 'vendido',
-        actualizadoEn: serverTimestamp()
-      });
+      const pedidoRef = doc(db, 'comercios', storeId, 'pedidos', pedido.id);
 
-      if (estadoAnterior !== 'rechazado' && estadoFinal === 'rechazado') {
-        await devolverStockPorPedidoRechazado(pedido);
+      if (nuevoEstado === 'vendido') {
+        await descontarStockPorPedidoVendido(pedido);
+        await updateDoc(pedidoRef, {
+          estado: 'vendido',
+          atendido: true,
+          stockDescontado: true,
+          vendidoEn: serverTimestamp()
+        });
+      } else {
+        await updateDoc(pedidoRef, {
+          estado: 'rechazado',
+          atendido: false,
+          rechazadoEn: serverTimestamp()
+        });
       }
 
       setPedidosRecientes((prev) =>
         prev.map((p) =>
           p.id === pedido.id
-            ? { ...p, estado: estadoFinal, atendido: estadoFinal === 'vendido' }
+            ? {
+                ...p,
+                estado: nuevoEstado,
+                atendido: nuevoEstado === 'vendido',
+                stockDescontado: nuevoEstado === 'vendido' ? true : Boolean(p.stockDescontado)
+              }
             : p
         )
       );
+
+      if (nuevoEstado === 'vendido') {
+        const prodSnapshot = await getDocs(collection(db, 'comercios', storeId, 'productos'));
+        setProductos(prodSnapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
+      }
     } catch (error) {
-      console.error('Error al actualizar estado del pedido:', error);
+      console.error('Error al resolver pedido:', error);
+      alert('No se pudo actualizar el estado del pedido. Intentá nuevamente.');
+    } finally {
+      setProcesandoPedidoId(null);
     }
   };
 
@@ -820,24 +975,30 @@ export const Home = ({ vistaAdmin }) => {
     const tallesPrevios =
       Array.isArray(product.talles) && product.talles.length > 0 ? product.talles : [];
     const mapaStockTalles = {};
+    const mapaPrecioTalles = {};
+    const precioBase =
+      product.precioOferta !== undefined && product.precioOferta !== null
+        ? String(product.precioOferta)
+        : product.precio
+        ? String(product.precio)
+        : '';
+
     for (const t of tallesPrevios) {
       mapaStockTalles[t] =
         product.stockPorTalle && product.stockPorTalle[t] !== undefined
           ? String(product.stockPorTalle[t])
           : '0';
+      mapaPrecioTalles[t] =
+        product.precioPorTalle && product.precioPorTalle[t] !== undefined
+          ? String(product.precioPorTalle[t])
+          : precioBase;
     }
 
     setAvisoProd('');
     setProductoEditandoId(product.id);
     setNuevoProd({
       nombre: product.nombre || '',
-      precioAnterior: product.precioAnterior ? String(product.precioAnterior) : '',
-      precioOferta:
-        product.precioOferta !== undefined && product.precioOferta !== null
-          ? String(product.precioOferta)
-          : product.precio
-          ? String(product.precio)
-          : '',
+      precioOferta: precioBase,
       imagen: imgsPrevias[0] || product.imagen || '',
       imagenes: imgsPrevias,
       categoria:
@@ -866,6 +1027,7 @@ export const Home = ({ vistaAdmin }) => {
       stock:
         product.stock !== undefined && product.stock !== null ? String(product.stock) : '',
       stockPorTalle: mapaStockTalles,
+      precioPorTalle: mapaPrecioTalles,
       demoraPedido: product.demoraPedido || '',
       usaTalles: Boolean(product.usaTalles || tallesPrevios.length > 0),
       tallesInput: tallesPrevios.length > 0 ? tallesPrevios.join(', ') : '',
@@ -1046,13 +1208,34 @@ export const Home = ({ vistaAdmin }) => {
           stockPorTalleFinal = {};
           let sumaTalles = 0;
           for (const t of arrayTalles) {
-            const cantT = Math.max(0, Number(nuevoProd.stockPorTalle?.[t]) || 0);
+            const cantT = Math.max(0, Math.min(999, Number(nuevoProd.stockPorTalle?.[t]) || 0));
             stockPorTalleFinal[t] = cantT;
             sumaTalles += cantT;
           }
           stockNumerico = sumaTalles;
         } else {
-          stockNumerico = Math.max(0, Number(nuevoProd.stock) || 0);
+          stockNumerico = Math.max(0, Math.min(999, Number(nuevoProd.stock) || 0));
+        }
+      }
+
+      const precioBaseNumerico = Number(nuevoProd.precioOferta) || 0;
+      let precioPorTalleFinal = null;
+      let precioOfertaFinal = precioBaseNumerico;
+
+      if (nuevoProd.usaTalles && arrayTalles.length > 0) {
+        precioPorTalleFinal = {};
+        const preciosValidos = [];
+        for (const t of arrayTalles) {
+          const valorRaw = nuevoProd.precioPorTalle?.[t];
+          const precioT =
+            valorRaw !== undefined && valorRaw !== '' && Number(valorRaw) > 0
+              ? Number(valorRaw)
+              : precioBaseNumerico;
+          precioPorTalleFinal[t] = precioT;
+          if (precioT > 0) preciosValidos.push(precioT);
+        }
+        if (precioOfertaFinal <= 0 && preciosValidos.length > 0) {
+          precioOfertaFinal = Math.min(...preciosValidos);
         }
       }
 
@@ -1069,8 +1252,9 @@ export const Home = ({ vistaAdmin }) => {
       const armarPayload = (imgs) => ({
         nombre: nuevoProd.nombre.trim(),
         categoria: categoriaDestino.trim(),
-        precioAnterior: Number(nuevoProd.precioAnterior) || 0,
-        precioOferta: Number(nuevoProd.precioOferta) || 0,
+        precioAnterior: 0,
+        precioOferta: precioOfertaFinal,
+        precioPorTalle: precioPorTalleFinal,
         imagen: imgs[0] || BANNER_POR_DEFECTO,
         imagenes: imgs,
         descripcion: nuevoProd.descripcion.trim(),
@@ -1154,6 +1338,14 @@ export const Home = ({ vistaAdmin }) => {
     : [];
   const productosOutlet = baseFiltrada.filter((p) => esProductoOutlet(p));
   const productosCatalogo = baseFiltrada;
+
+  const pedidosPendientes = pedidosRecientes.filter(
+    (ped) => (ped.estado || (ped.atendido ? 'vendido' : 'pendiente')) === 'pendiente'
+  );
+  const totalVendidos = pedidosRecientes.filter(
+    (ped) => (ped.estado || (ped.atendido ? 'vendido' : 'pendiente')) === 'vendido'
+  ).length;
+  const totalRechazados = pedidosRecientes.filter((ped) => ped.estado === 'rechazado').length;
 
   const nombreComercioMostrar =
     comercioGuardado.name || comercioGuardado.nombreComercio || 'Mi Tienda';
@@ -1279,25 +1471,28 @@ export const Home = ({ vistaAdmin }) => {
             </button>
           </div>
 
-          {/* Temporizador Oferta Relámpago (Solo de Contado) */}
+          {/* Temporizador Oferta Relámpago (Formato HH:MM) */}
           <form
             onSubmit={handleIniciarRelampago}
             className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
           >
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[10px] font-black uppercase tracking-wider text-orange-800 bg-orange-50 border border-orange-200 px-2.5 py-1 rounded-xl">
-                🔥 Tiempo Oferta Relámpago:
+                🔥 Tiempo Oferta Relámpago (HH:MM):
               </span>
               <input
-                type="number"
-                step="0.5"
-                min="0.5"
-                max="72"
-                value={horasRelampagoInput}
-                onChange={(e) => setHorasRelampagoInput(e.target.value)}
-                className="w-20 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-black text-slate-800 outline-none"
+                type="text"
+                inputMode="numeric"
+                pattern="^\d{1,2}:\d{2}$"
+                value={duracionRelampagoHHMM}
+                onChange={(e) => setDuracionRelampagoHHMM(e.target.value)}
+                placeholder="03:00"
+                title="Formato HH:MM (ej: 00:10, 01:00, 10:00)"
+                className="w-24 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-mono font-black text-slate-800 outline-none"
               />
-              <span className="text-xs font-bold text-slate-500">hs</span>
+              <span className="text-[11px] font-bold text-slate-400">
+                ej: 00:10 · 01:00 · 10:00
+              </span>
             </div>
 
             <div className="flex items-center gap-2">
@@ -1357,53 +1552,42 @@ export const Home = ({ vistaAdmin }) => {
             </div>
           </div>
 
-          {/* Estados Vendido / Rechazado de pedidos recibidos por WhatsApp */}
-          {pedidosRecientes.length > 0 && (
-            <div className="pt-3 border-t border-slate-100 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">
-                  Pedidos enviados por WhatsApp ({pedidosRecientes.length})
+          {/* Pedidos pendientes por WhatsApp (desaparecen al marcar Vendido o Rechazado) */}
+          <div className="pt-3 border-t border-slate-100 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">
+                Pedidos enviados por WhatsApp en espera ({pedidosPendientes.length})
+              </span>
+              <div className="flex items-center gap-2 text-[10px] font-black">
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  Vendidos: {totalVendidos}
                 </span>
-                <span className="text-[10px] text-slate-400 font-medium">
-                  Marcá si quedó Vendido o Rechazado
+                <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                  Rechazados: {totalRechazados}
                 </span>
               </div>
-              <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
-                {pedidosRecientes.slice(0, 10).map((ped) => {
-                  const estadoActual = ped.estado || (ped.atendido ? 'vendido' : 'pendiente');
-                  const esVendido = estadoActual === 'vendido';
-                  const esRechazado = estadoActual === 'rechazado';
+            </div>
 
+            {pedidosPendientes.length === 0 ? (
+              <p className="text-[11px] text-slate-400 bg-slate-50 border border-slate-200/80 rounded-2xl px-3 py-2.5 text-center">
+                No hay pedidos pendientes por resolver.
+              </p>
+            ) : (
+              <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                {pedidosPendientes.map((ped) => {
+                  const ocupado = procesandoPedidoId === ped.id;
                   return (
                     <div
                       key={ped.id}
-                      className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-2xl border px-3 py-2 text-xs ${
-                        esVendido
-                          ? 'bg-emerald-50/70 border-emerald-200 text-slate-800'
-                          : esRechazado
-                          ? 'bg-rose-50/70 border-rose-200 text-slate-600'
-                          : 'bg-slate-50 border-slate-200 text-slate-800'
-                      }`}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800"
                     >
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="font-black truncate">
-                            {ped.clienteNombre || 'Cliente'} ·{' '}
-                            <span className="font-bold text-slate-700">
-                              ${Number(ped.total || 0).toLocaleString('es-AR')}
-                            </span>
-                          </p>
-                          {esVendido && (
-                            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-600 text-white">
-                              Vendido
-                            </span>
-                          )}
-                          {esRechazado && (
-                            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-rose-600 text-white">
-                              Rechazado
-                            </span>
-                          )}
-                        </div>
+                        <p className="font-black truncate">
+                          {ped.clienteNombre || 'Cliente'} ·{' '}
+                          <span className="font-bold text-slate-700">
+                            ${Number(ped.total || 0).toLocaleString('es-AR')}
+                          </span>
+                        </p>
                         <p className="text-[11px] text-slate-500 truncate mt-0.5">
                           {(ped.items || [])
                             .map((it) => `${it.cantidad}x ${it.nombre}`)
@@ -1414,23 +1598,17 @@ export const Home = ({ vistaAdmin }) => {
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => handleActualizarEstadoPedido(ped, 'vendido')}
-                          className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider cursor-pointer border transition-colors ${
-                            esVendido
-                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                              : 'bg-white hover:bg-emerald-50 text-emerald-800 border-emerald-200'
-                          }`}
+                          disabled={ocupado}
+                          onClick={() => handleResolverPedido(ped, 'vendido')}
+                          className="px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider cursor-pointer border transition-colors bg-white hover:bg-emerald-600 hover:text-white text-emerald-800 border-emerald-300 disabled:opacity-50"
                         >
-                          Vendido
+                          {ocupado ? 'Guardando...' : 'Vendido'}
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleActualizarEstadoPedido(ped, 'rechazado')}
-                          className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider cursor-pointer border transition-colors ${
-                            esRechazado
-                              ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
-                              : 'bg-white hover:bg-rose-50 text-rose-700 border-rose-200'
-                          }`}
+                          disabled={ocupado}
+                          onClick={() => handleResolverPedido(ped, 'rechazado')}
+                          className="px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider cursor-pointer border transition-colors bg-white hover:bg-rose-600 hover:text-white text-rose-700 border-rose-300 disabled:opacity-50"
                         >
                           Rechazado
                         </button>
@@ -1439,8 +1617,8 @@ export const Home = ({ vistaAdmin }) => {
                   );
                 })}
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
@@ -1475,7 +1653,7 @@ export const Home = ({ vistaAdmin }) => {
         </div>
       ) : (
         <div className="space-y-8">
-          {/* Sección Fuego: Oferta Relámpago (Solo de Contado) - Desaparece automáticamente al vencer el tiempo */}
+          {/* Sección Fuego: Oferta Relámpago (Solo de Contado) - Desaparece y limpia al vencer */}
           {relampagoActivo && productosRelampago.length > 0 && (
             <section className="bg-orange-50/70 border-2 border-orange-300 rounded-3xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1642,23 +1820,26 @@ export const Home = ({ vistaAdmin }) => {
                 />
               </div>
 
-              {!relampagoActivo && (
-                <div>
-                  <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
-                    Duración de la oferta relámpago (horas)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0.5"
-                    max="72"
-                    required
-                    value={horasModalRelampago}
-                    onChange={(e) => setHorasModalRelampago(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-sm font-black text-slate-800 outline-none"
-                  />
-                </div>
-              )}
+              <div>
+                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
+                  Duración de la oferta relámpago (HH:MM)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="^\d{1,2}:\d{2}$"
+                  required
+                  value={duracionModalRelampagoHHMM}
+                  onChange={(e) => setDuracionModalRelampagoHHMM(e.target.value)}
+                  placeholder="03:00"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-sm font-mono font-black text-slate-800 outline-none"
+                />
+                <span className="text-[10px] text-slate-400 font-medium block mt-1">
+                  {relampagoActivo
+                    ? `Restante actual: ${tiempoRestanteRelampago} (se actualizará al activar)`
+                    : 'Ej: 00:10, 01:00, 03:00, 10:00'}
+                </span>
+              </div>
 
               <button
                 type="submit"
@@ -2143,11 +2324,12 @@ export const Home = ({ vistaAdmin }) => {
                     <input
                       type="number"
                       min="0"
+                      max="999"
                       required
                       value={nuevoProd.stock}
                       onChange={(e) => setNuevoProd({ ...nuevoProd, stock: e.target.value })}
                       placeholder="Ej: 10"
-                      className={`w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-800 font-medium outline-none ${tema.inputFoco}`}
+                      className={`w-24 bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-center text-slate-800 font-black outline-none ${tema.inputFoco}`}
                     />
                   </div>
                 )}
@@ -2201,76 +2383,93 @@ export const Home = ({ vistaAdmin }) => {
                       />
                     </div>
 
-                    {nuevoProd.disponibilidad === 'con_stock' &&
-                      tallesFormularioActuales.length > 0 && (
-                        <div>
-                          <label className="block text-[10px] uppercase font-bold mb-1">
-                            Stock por talle:
-                          </label>
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                            {tallesFormularioActuales.map((t) => (
-                              <div
-                                key={t}
-                                className="bg-white border border-slate-200 rounded-xl p-2"
-                              >
-                                <span className="text-[10px] font-black text-slate-700 block">
-                                  Talle {t}
+                    {tallesFormularioActuales.length > 0 && (
+                      <div>
+                        <label className="block text-[10px] uppercase font-bold mb-1">
+                          Precio{nuevoProd.disponibilidad === 'con_stock' ? ' y stock' : ''} por talle:
+                        </label>
+                        <div className="grid grid-cols-1 gap-2">
+                          {tallesFormularioActuales.map((t) => (
+                            <div
+                              key={t}
+                              className="bg-white border border-slate-200 rounded-xl px-3 py-2 flex items-center gap-2.5"
+                            >
+                              <span className="text-[11px] font-black text-slate-800 min-w-[3.5rem] shrink-0">
+                                Talle {t}
+                              </span>
+                              <div className="flex-1 min-w-0">
+                                <span className="text-[9px] uppercase font-bold text-slate-400 block">
+                                  Precio ($)
                                 </span>
                                 <input
                                   type="number"
                                   min="0"
-                                  value={nuevoProd.stockPorTalle?.[t] ?? ''}
+                                  max="999999"
+                                  value={nuevoProd.precioPorTalle?.[t] ?? ''}
                                   onChange={(e) =>
                                     setNuevoProd((prev) => ({
                                       ...prev,
-                                      stockPorTalle: {
-                                        ...(prev.stockPorTalle || {}),
+                                      precioPorTalle: {
+                                        ...(prev.precioPorTalle || {}),
                                         [t]: e.target.value
                                       }
                                     }))
                                   }
-                                  placeholder="0"
-                                  className="w-full mt-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-xs font-black text-slate-900 outline-none"
+                                  placeholder={nuevoProd.precioOferta || '0'}
+                                  className="w-full mt-0.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-black text-slate-900 outline-none"
                                 />
                               </div>
-                            ))}
-                          </div>
+                              {nuevoProd.disponibilidad === 'con_stock' && (
+                                <div className="w-14 shrink-0">
+                                  <span className="text-[9px] uppercase font-bold text-slate-400 block text-center">
+                                    Stock
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="999"
+                                    value={nuevoProd.stockPorTalle?.[t] ?? ''}
+                                    onChange={(e) =>
+                                      setNuevoProd((prev) => ({
+                                        ...prev,
+                                        stockPorTalle: {
+                                          ...(prev.stockPorTalle || {}),
+                                          [t]: e.target.value
+                                        }
+                                      }))
+                                    }
+                                    placeholder="0"
+                                    className="w-full mt-0.5 bg-slate-50 border border-slate-200 rounded-lg px-1.5 py-1 text-xs text-center font-black text-slate-900 outline-none"
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          ))}
                         </div>
-                      )}
+                        <p className="text-[10px] font-medium text-slate-500 mt-1">
+                          Si dejás el precio de un talle vacío, se usará el precio base ($
+                          {nuevoProd.precioOferta || '0'}).
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
-                    Precio Anterior ($)
-                  </label>
-                  <input
-                    type="number"
-                    value={nuevoProd.precioAnterior}
-                    onChange={(e) =>
-                      setNuevoProd({ ...nuevoProd, precioAnterior: e.target.value })
-                    }
-                    className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 font-normal placeholder-slate-400 focus:bg-white focus:ring-2 outline-none transition-all ${tema.inputFoco}`}
-                    placeholder="3500"
-                  />
-                </div>
-                <div>
-                  <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
-                    Precio Normal / Oferta ($)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={nuevoProd.precioOferta}
-                    onChange={(e) =>
-                      setNuevoProd({ ...nuevoProd, precioOferta: e.target.value })
-                    }
-                    className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 font-normal placeholder-slate-400 focus:bg-white focus:ring-2 outline-none transition-all ${tema.inputFoco}`}
-                    placeholder="2899"
-                  />
-                </div>
+              <div>
+                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
+                  {nuevoProd.usaTalles ? 'Precio Base ($) *' : 'Precio Normal / Oferta ($)'}
+                </label>
+                <input
+                  type="number"
+                  required
+                  value={nuevoProd.precioOferta}
+                  onChange={(e) =>
+                    setNuevoProd({ ...nuevoProd, precioOferta: e.target.value })
+                  }
+                  className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 font-normal placeholder-slate-400 focus:bg-white focus:ring-2 outline-none transition-all ${tema.inputFoco}`}
+                  placeholder="2899"
+                />
               </div>
 
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2.5">

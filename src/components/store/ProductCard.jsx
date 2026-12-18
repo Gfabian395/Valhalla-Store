@@ -13,6 +13,24 @@ const leerColorTema = () => {
   }
 };
 
+const obtenerPrecioTalle = (product, talle) => {
+  const mapa = product?.precioPorTalle;
+  if (!mapa || typeof mapa !== 'object' || !talle) return null;
+
+  if (Object.prototype.hasOwnProperty.call(mapa, talle)) {
+    const num = Number(mapa[talle]);
+    return Number.isFinite(num) && num > 0 ? num : null;
+  }
+
+  const target = String(talle).trim().toLowerCase();
+  const claveMatch = Object.keys(mapa).find(
+    (k) => String(k).trim().toLowerCase() === target
+  );
+  if (!claveMatch) return null;
+  const num = Number(mapa[claveMatch]);
+  return Number.isFinite(num) && num > 0 ? num : null;
+};
+
 export const ProductCard = ({
   product,
   vistaAdmin = false,
@@ -117,12 +135,18 @@ export const ProductCard = ({
     (tieneStockNumericoGlobal && stockGlobal <= 0);
   const talleSinStock = tieneStockPorTalle && stockTalleActual <= 0;
 
-  const precioNormalBase = Number(product.precioOferta || product.precio || 0);
+  const precioBaseGeneral = Number(product.precioOferta || product.precio || 0);
+  const precioTalleSeleccionado = usaTalles
+    ? obtenerPrecioTalle(product, talleSeleccionado)
+    : null;
+  const precioNormalBase =
+    precioTalleSeleccionado !== null ? precioTalleSeleccionado : precioBaseGeneral;
+
   const precioRelampagoNum = Number(product.precioRelampago || 0);
   const precioOutletNum = Number(product.precioOutlet || 0);
 
   let precioFinalActivo = precioNormalBase;
-  let precioTachadoMostrar = product.precioAnterior ? Number(product.precioAnterior) : 0;
+  let precioTachadoMostrar = 0;
 
   if (esRelampago && precioRelampagoNum > 0) {
     precioFinalActivo = precioRelampagoNum;
