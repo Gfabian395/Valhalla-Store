@@ -1,19 +1,18 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { ProductCard } from '../components/store/ProductCard';
 import { CategoryNav } from '../components/store/CategoryNav';
+import { CategoryModal } from '../components/modals/CategoryModal';
+import { ProductModal } from '../components/modals/ProductModal';
 import { db } from '../services/firebase';
 import {
   collection,
   getDocs,
-  addDoc,
   doc,
   getDoc,
   updateDoc,
-  deleteDoc,
-  runTransaction,
-  serverTimestamp
+  deleteDoc
 } from 'firebase/firestore';
-import { LISTA_TEMAS_COMERCIO, obtenerTemaComercio } from '../utils/temasComercio';
+import { obtenerTemaComercio } from '../utils/temasComercio';
 
 const BANNER_POR_DEFECTO = '/StoreGladius.png';
 const MAX_IMAGENES_PRODUCTO = 3;
@@ -22,22 +21,23 @@ const CALIDAD_JPEG = 0.62;
 const LIMITE_BYTES_FIRESTORE_SEGURO = 900000;
 const CLAVES_BASE_FICHA = ['marca', 'material', 'medidas'];
 
-const estadoInicialProducto = (categoriaSugerida = '') => ({
+const estadoInicialProducto = (categoriaSugerida = '', categoriaIdSugerida = '') => ({
   nombre: '',
   precioOferta: '',
   imagen: '',
   imagenes: [],
   categoria: categoriaSugerida,
+  categoriaId: categoriaIdSugerida,
   tipoPromo: 'oferta',
   etiqueta: 'OFERTA',
   soloContado: false,
   precioRelampago: '',
   precioOutlet: '',
   motivoOutlet: '',
-  disponibilidad: 'normal', // 'normal' | 'con_stock' | 'por_pedido'
+  disponibilidad: 'normal',
   stock: '',
-  stockPorTalle: {}, // { L: 2, XL: 1 }
-  precioPorTalle: {}, // { L: 85000, XXL: 95000 }
+  stockPorTalle: {},
+  precioPorTalle: {},
   demoraPedido: '',
   usaTalles: false,
   tallesInput: '',
@@ -47,32 +47,6 @@ const estadoInicialProducto = (categoriaSugerida = '') => ({
   fichaMedidas: '',
   camposExtra: []
 });
-
-const parsearTallesTexto = (texto) =>
-  String(texto || '')
-    .split(',')
-    .map((t) => t.trim())
-    .filter(Boolean);
-
-const normalizarTalle = (valor) => String(valor || '').trim().toLowerCase();
-
-const extraerTalleDesdeTexto = (texto) => {
-  const match = String(texto || '').match(/\(talle:\s*([^)]+)\)/i);
-  return match ? match[1].trim() : '';
-};
-
-const limpiarNombreProducto = (texto) =>
-  String(texto || '')
-    .replace(/\s*\(talle:\s*[^)]+\)\s*/gi, '')
-    .trim()
-    .toLowerCase();
-
-const buscarClaveTalleEnMapa = (mapa, talleBuscado) => {
-  if (!mapa || typeof mapa !== 'object') return null;
-  if (Object.prototype.hasOwnProperty.call(mapa, talleBuscado)) return talleBuscado;
-  const target = normalizarTalle(talleBuscado);
-  return Object.keys(mapa).find((k) => normalizarTalle(k) === target) || null;
-};
 
 const parsearDuracionHHMM = (valor) => {
   const limpio = String(valor || '').trim();
@@ -117,8 +91,7 @@ const comprimirImagenEnNavegador = (
         }
 
         ctx.drawImage(img, 0, 0, ancho, alto);
-        const resultadoComprimido = canvas.toDataURL('image/jpeg', calidad);
-        resolve(resultadoComprimido);
+        resolve(canvas.toDataURL('image/jpeg', calidad));
       };
       img.src = String(reader.result || '');
     };
@@ -131,46 +104,6 @@ const estimarBytesUtf8 = (valor) => {
   } catch {
     return JSON.stringify(valor).length;
   }
-};
-
-const comprimirListaSiExcedeLimite = async (imagenesActuales, armarPayloadFn) => {
-  let lista = [...imagenesActuales];
-  if (estimarBytesUtf8(armarPayloadFn(lista)) <= LIMITE_BYTES_FIRESTORE_SEGURO) {
-    return lista;
-  }
-
-  const reescalarDataUrl = (dataUrl, maxAncho, calidad) =>
-    new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        let ancho = img.width;
-        let alto = img.height;
-        if (ancho > maxAncho) {
-          alto = Math.round((alto * maxAncho) / ancho);
-          ancho = maxAncho;
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = ancho;
-        canvas.height = alto;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(dataUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, ancho, alto);
-        resolve(canvas.toDataURL('image/jpeg', calidad));
-      };
-      img.onerror = () => resolve(dataUrl);
-      img.src = dataUrl;
-    });
-
-  lista = await Promise.all(lista.map((src) => reescalarDataUrl(src, 520, 0.52)));
-  if (estimarBytesUtf8(armarPayloadFn(lista)) <= LIMITE_BYTES_FIRESTORE_SEGURO) {
-    return lista;
-  }
-
-  lista = await Promise.all(lista.map((src) => reescalarDataUrl(src, 420, 0.45)));
-  return lista;
 };
 
 const obtenerValorFicha = (fichaTecnica, claveBuscada) => {
@@ -199,8 +132,8 @@ const extraerCamposExtraFicha = (fichaTecnica) => {
   const pares = Array.isArray(fichaTecnica)
     ? fichaTecnica.filter((item) => item && (item.clave || item.valor))
     : typeof fichaTecnica === 'object'
-    ? Object.entries(fichaTecnica).map(([clave, valor]) => ({ clave, valor }))
-    : [];
+      ? Object.entries(fichaTecnica).map(([clave, valor]) => ({ clave, valor }))
+      : [];
 
   return pares
     .filter(
@@ -219,8 +152,8 @@ const obtenerImagenesProducto = (product) => {
   const lista = Array.isArray(product.imagenes)
     ? product.imagenes.filter(Boolean)
     : product.imagen
-    ? [product.imagen]
-    : [];
+      ? [product.imagen]
+      : [];
   return lista.slice(0, MAX_IMAGENES_PRODUCTO);
 };
 
@@ -243,10 +176,10 @@ const coincideConBusqueda = (product, termino) => {
   const textosFicha = Array.isArray(product.fichaTecnica)
     ? product.fichaTecnica.map((item) => `${item?.clave || ''} ${item?.valor || ''}`).join(' ')
     : product.fichaTecnica && typeof product.fichaTecnica === 'object'
-    ? Object.entries(product.fichaTecnica)
+      ? Object.entries(product.fichaTecnica)
         .map(([k, v]) => `${k} ${v}`)
         .join(' ')
-    : '';
+      : '';
 
   const campos = [
     product.nombre,
@@ -276,25 +209,20 @@ const formatearRestante = (msRestantes) => {
   ).padStart(2, '0')}`;
 };
 
-export const Home = ({ vistaAdmin }) => {
+export const Home = ({ vistaAdmin, storeId: storeIdProp, colorTema: colorTemaProp }) => {
   const [productos, setProductos] = useState([]);
   const [categoriasDocs, setCategoriasDocs] = useState([]);
-  const [pedidosRecientes, setPedidosRecientes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filtroCat, setFiltroCat] = useState('Todos');
   const [busqueda, setBusqueda] = useState('');
-  const [procesandoPedidoId, setProcesandoPedidoId] = useState(null);
 
-  // Control de cuenta regresiva en formato HH:MM para Oferta Relámpago (Solo de Contado)
-  const [duracionRelampagoHHMM, setDuracionRelampagoHHMM] = useState('03:00');
   const [relampagoExpiraEn, setRelampagoExpiraEn] = useState(null);
   const [ahoraMs, setAhoraMs] = useState(() => Date.now());
   const limpiezaVencidaEnCursoRef = useRef(false);
 
-  // Modales rápidos al pasar un producto a Relámpago o a Outlet
   const [modalRelampagoProd, setModalRelampagoProd] = useState(null);
   const [precioRelampagoInput, setPrecioRelampagoInput] = useState('');
-  const [duracionModalRelampagoHHMM, setDuracionModalRelampagoHHMM] = useState('03:00');
+  const [duracionModalRelampagoHHMM, setDuracionModalRelampagoHHMM] = useState('01:00');
   const [guardandoRapido, setGuardandoRapido] = useState(false);
 
   const [modalOutletProd, setModalOutletProd] = useState(null);
@@ -305,8 +233,6 @@ export const Home = ({ vistaAdmin }) => {
   const [modalCatOpen, setModalCatOpen] = useState(false);
   const [modalBannerOpen, setModalBannerOpen] = useState(false);
   const [productoEditandoId, setProductoEditandoId] = useState(null);
-  const [guardandoProd, setGuardandoProd] = useState(false);
-  const [avisoProd, setAvisoProd] = useState('');
 
   const [carruselProducto, setCarruselProducto] = useState(null);
   const [carruselIdx, setCarruselIdx] = useState(0);
@@ -318,9 +244,8 @@ export const Home = ({ vistaAdmin }) => {
   const [avisoBanner, setAvisoBanner] = useState('');
 
   const [nuevoProd, setNuevoProd] = useState(() => estadoInicialProducto());
-  const [nuevaCat, setNuevaCat] = useState('');
 
-  const storeId = localStorage.getItem('valhalla_store_id') || '';
+  const storeId = storeIdProp || localStorage.getItem('valhalla_store_id') || '';
   const comercioGuardado = (() => {
     try {
       return JSON.parse(localStorage.getItem('valhalla_comercio')) || {};
@@ -329,8 +254,39 @@ export const Home = ({ vistaAdmin }) => {
     }
   })();
 
-  const [colorTema, setColorTema] = useState(() => comercioGuardado.colorTema || 'emerald');
-  const [guardandoTema, setGuardandoTema] = useState(false);
+  const [colorTema, setColorTema] = useState(
+    () => colorTemaProp || comercioGuardado.colorTema || 'emerald'
+  );
+
+  useEffect(() => {
+    if (colorTemaProp) {
+      setColorTema(colorTemaProp);
+    }
+  }, [colorTemaProp]);
+
+  useEffect(() => {
+    const sincronizarTema = (evento) => {
+      const actual = (() => {
+        try {
+          return JSON.parse(localStorage.getItem('valhalla_comercio')) || {};
+        } catch {
+          return {};
+        }
+      })();
+      setColorTema(
+        evento?.detail?.colorTema || colorTemaProp || actual.colorTema || 'emerald'
+      );
+    };
+
+    window.addEventListener('valhalla:tema-cambiado', sincronizarTema);
+    window.addEventListener('valhalla:comercio-actualizado', sincronizarTema);
+    window.addEventListener('storage', sincronizarTema);
+    return () => {
+      window.removeEventListener('valhalla:tema-cambiado', sincronizarTema);
+      window.removeEventListener('valhalla:comercio-actualizado', sincronizarTema);
+      window.removeEventListener('storage', sincronizarTema);
+    };
+  }, [colorTemaProp]);
 
   const tema = obtenerTemaComercio(colorTema);
 
@@ -340,6 +296,29 @@ export const Home = ({ vistaAdmin }) => {
     }, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  const resolverCategoriaIdProducto = (product) => {
+    if (product?.categoriaId) return product.categoriaId;
+    const nombreCat = String(product?.categoria || '').trim().toLowerCase();
+    const encontrada = categoriasDocs.find(
+      (c) => String(c.nombre || '').trim().toLowerCase() === nombreCat
+    );
+    return encontrada?.id || '';
+  };
+
+  const docProductoRef = (product) => {
+    const categoriaId = resolverCategoriaIdProducto(product);
+    if (!storeId || !categoriaId || !product?.id) return null;
+    return doc(
+      db,
+      'comercios',
+      storeId,
+      'categorias',
+      categoriaId,
+      'productos',
+      product.id
+    );
+  };
 
   const relampagoExpiraNum = relampagoExpiraEn ? Number(relampagoExpiraEn) : 0;
   const relampagoActivo = Boolean(relampagoExpiraNum && relampagoExpiraNum > ahoraMs);
@@ -363,11 +342,13 @@ export const Home = ({ vistaAdmin }) => {
 
       if (storeId && afectados.length > 0) {
         await Promise.all(
-          afectados.map((p) =>
-            updateDoc(doc(db, 'comercios', storeId, 'productos', p.id), payloadLimpio).catch(
-              (err) => console.warn('No se pudo limpiar promo vencida:', p.id, err)
-            )
-          )
+          afectados.map((p) => {
+            const ref = docProductoRef(p);
+            if (!ref) return Promise.resolve();
+            return updateDoc(ref, payloadLimpio).catch((err) =>
+              console.warn('No se pudo limpiar promo vencida:', p.id, err)
+            );
+          })
         );
       }
 
@@ -416,7 +397,7 @@ export const Home = ({ vistaAdmin }) => {
   const fetchDataFromFirebase = async () => {
     if (!storeId) {
       setBannerComercio((comercioGuardado.bannerUrl || comercioGuardado.banner || '').trim());
-      setColorTema(comercioGuardado.colorTema || 'emerald');
+      setColorTema(colorTemaProp || comercioGuardado.colorTema || 'emerald');
       setRelampagoExpiraEn(comercioGuardado.relampagoExpiraEn || null);
       setLoading(false);
       return;
@@ -437,7 +418,8 @@ export const Home = ({ vistaAdmin }) => {
           comercioGuardado.bannerUrl ||
           ''
         ).trim();
-        const temaActual = dataComercio.colorTema || comercioGuardado.colorTema || 'emerald';
+        const temaActual =
+          colorTemaProp || dataComercio.colorTema || comercioGuardado.colorTema || 'emerald';
         expiraActual = dataComercio.relampagoExpiraEn || null;
         setBannerComercio(urlActual);
         setColorTema(temaActual);
@@ -455,42 +437,9 @@ export const Home = ({ vistaAdmin }) => {
       } else {
         expiraActual = comercioGuardado.relampagoExpiraEn || null;
         setBannerComercio((comercioGuardado.bannerUrl || comercioGuardado.banner || '').trim());
-        setColorTema(comercioGuardado.colorTema || 'emerald');
+        setColorTema(colorTemaProp || comercioGuardado.colorTema || 'emerald');
         setRelampagoExpiraEn(expiraActual);
       }
-
-      const prodSnapshot = await getDocs(collection(db, 'comercios', storeId, 'productos'));
-      let listaProds = prodSnapshot.docs.map((item) => ({
-        id: item.id,
-        ...item.data()
-      }));
-
-      if (expiraActual && Number(expiraActual) <= Date.now()) {
-        const payloadLimpio = {
-          tipoPromo: 'oferta',
-          enRelampago: false,
-          soloContado: false,
-          precioRelampago: null,
-          etiqueta: 'OFERTA'
-        };
-        const vencidos = listaProds.filter((p) => esProductoRelampagoMarcado(p));
-        if (vencidos.length > 0) {
-          await Promise.all(
-            vencidos.map((p) =>
-              updateDoc(doc(db, 'comercios', storeId, 'productos', p.id), payloadLimpio).catch(
-                () => {}
-              )
-            )
-          );
-          listaProds = listaProds.map((p) =>
-            esProductoRelampagoMarcado(p) ? { ...p, ...payloadLimpio } : p
-          );
-        }
-        await updateDoc(comercioDocRef, { relampagoExpiraEn: null }).catch(() => {});
-        setRelampagoExpiraEn(null);
-      }
-
-      setProductos(listaProds);
 
       const catSnapshot = await getDocs(collection(db, 'comercios', storeId, 'categorias'));
       const listaCats = catSnapshot.docs
@@ -504,19 +453,58 @@ export const Home = ({ vistaAdmin }) => {
         setFiltroCat('Todos');
       }
 
-      try {
-        const pedidosSnap = await getDocs(collection(db, 'comercios', storeId, 'pedidos'));
-        const listaPedidos = pedidosSnap.docs
-          .map((d) => ({ id: d.id, ...d.data() }))
-          .sort((a, b) => {
-            const ta = a.creadoEn?.seconds || 0;
-            const tb = b.creadoEn?.seconds || 0;
-            return tb - ta;
-          });
-        setPedidosRecientes(listaPedidos);
-      } catch {
-        setPedidosRecientes([]);
+      const productosPorCategoria = await Promise.all(
+        listaCats.map(async (cat) => {
+          const prodSnap = await getDocs(
+            collection(db, 'comercios', storeId, 'categorias', cat.id, 'productos')
+          );
+          return prodSnap.docs.map((item) => ({
+            id: item.id,
+            categoriaId: cat.id,
+            categoria: item.data().categoria || cat.nombre,
+            ...item.data()
+          }));
+        })
+      );
+
+      let listaProds = productosPorCategoria.flat();
+
+      if (expiraActual && Number(expiraActual) <= Date.now()) {
+        const payloadLimpio = {
+          tipoPromo: 'oferta',
+          enRelampago: false,
+          soloContado: false,
+          precioRelampago: null,
+          etiqueta: 'OFERTA'
+        };
+        const vencidos = listaProds.filter((p) => esProductoRelampagoMarcado(p));
+        if (vencidos.length > 0) {
+          await Promise.all(
+            vencidos.map((p) => {
+              if (!p.categoriaId) return Promise.resolve();
+              return updateDoc(
+                doc(
+                  db,
+                  'comercios',
+                  storeId,
+                  'categorias',
+                  p.categoriaId,
+                  'productos',
+                  p.id
+                ),
+                payloadLimpio
+              ).catch(() => {});
+            })
+          );
+          listaProds = listaProds.map((p) =>
+            esProductoRelampagoMarcado(p) ? { ...p, ...payloadLimpio } : p
+          );
+        }
+        await updateDoc(comercioDocRef, { relampagoExpiraEn: null }).catch(() => {});
+        setRelampagoExpiraEn(null);
       }
+
+      setProductos(listaProds);
     } catch (error) {
       console.error('Aviso al sincronizar con Firebase:', error);
     } finally {
@@ -549,26 +537,6 @@ export const Home = ({ vistaAdmin }) => {
     }
   };
 
-  const handleIniciarRelampago = async (e) => {
-    e.preventDefault();
-    const msDuracion = parsearDuracionHHMM(duracionRelampagoHHMM);
-    const duracionFinalMs = msDuracion > 0 ? msDuracion : 60 * 1000;
-    const nuevaExpiracion = Date.now() + duracionFinalMs;
-    try {
-      await actualizarExpiracionRelampago(nuevaExpiracion);
-    } catch (error) {
-      console.error('Error al iniciar cuenta regresiva relámpago:', error);
-    }
-  };
-
-  const handleFinalizarRelampago = async () => {
-    try {
-      await limpiarProductosRelampagoVencidos(productos, true);
-    } catch (error) {
-      console.error('Error al finalizar oferta relámpago:', error);
-    }
-  };
-
   const handleToggleOutlet = async (product) => {
     if (!storeId || !product?.id) return;
 
@@ -581,7 +549,9 @@ export const Home = ({ vistaAdmin }) => {
         etiqueta: 'OFERTA'
       };
       try {
-        await updateDoc(doc(db, 'comercios', storeId, 'productos', product.id), actualizado);
+        const ref = docProductoRef(product);
+        if (!ref) return;
+        await updateDoc(ref, actualizado);
         setProductos((prev) =>
           prev.map((p) => (p.id === product.id ? { ...p, ...actualizado } : p))
         );
@@ -616,10 +586,9 @@ export const Home = ({ vistaAdmin }) => {
     };
 
     try {
-      await updateDoc(
-        doc(db, 'comercios', storeId, 'productos', modalOutletProd.id),
-        actualizado
-      );
+      const ref = docProductoRef(modalOutletProd);
+      if (!ref) return;
+      await updateDoc(ref, actualizado);
       setProductos((prev) =>
         prev.map((p) => (p.id === modalOutletProd.id ? { ...p, ...actualizado } : p))
       );
@@ -643,7 +612,9 @@ export const Home = ({ vistaAdmin }) => {
         etiqueta: 'OFERTA'
       };
       try {
-        await updateDoc(doc(db, 'comercios', storeId, 'productos', product.id), actualizado);
+        const ref = docProductoRef(product);
+        if (!ref) return;
+        await updateDoc(ref, actualizado);
         setProductos((prev) =>
           prev.map((p) => (p.id === product.id ? { ...p, ...actualizado } : p))
         );
@@ -659,7 +630,7 @@ export const Home = ({ vistaAdmin }) => {
         ? String(product.precioRelampago)
         : String(product.precioOferta || '')
     );
-    setDuracionModalRelampagoHHMM(duracionRelampagoHHMM || '03:00');
+    setDuracionModalRelampagoHHMM(comercioGuardado.duracionRelampagoHHMM || '01:00');
   };
 
   const handleConfirmarRelampago = async (e) => {
@@ -679,18 +650,16 @@ export const Home = ({ vistaAdmin }) => {
     };
 
     try {
-      await updateDoc(
-        doc(db, 'comercios', storeId, 'productos', modalRelampagoProd.id),
-        actualizado
-      );
+      const ref = docProductoRef(modalRelampagoProd);
+      if (!ref) return;
+      await updateDoc(ref, actualizado);
       setProductos((prev) =>
         prev.map((p) => (p.id === modalRelampagoProd.id ? { ...p, ...actualizado } : p))
       );
 
-      const duracionStr = duracionModalRelampagoHHMM || duracionRelampagoHHMM || '03:00';
+      const duracionStr = duracionModalRelampagoHHMM || '01:00';
       const msDuracion = parsearDuracionHHMM(duracionStr);
       const nuevaExpiracion = Date.now() + (msDuracion > 0 ? msDuracion : 60 * 1000);
-      setDuracionRelampagoHHMM(duracionStr);
       await actualizarExpiracionRelampago(nuevaExpiracion);
 
       setModalRelampagoProd(null);
@@ -709,164 +678,14 @@ export const Home = ({ vistaAdmin }) => {
       stock: siguientePorPedido ? null : product.stock ?? null
     };
     try {
-      await updateDoc(doc(db, 'comercios', storeId, 'productos', product.id), actualizado);
+      const ref = docProductoRef(product);
+      if (!ref) return;
+      await updateDoc(ref, actualizado);
       setProductos((prev) =>
         prev.map((p) => (p.id === product.id ? { ...p, ...actualizado } : p))
       );
     } catch (error) {
       console.error('Error al actualizar Por Pedido:', error);
-    }
-  };
-
-  const resolverIdProducto = (item) => {
-    if (item?.id) return item.id;
-    const nombreLimpio = limpiarNombreProducto(item?.nombreBase || item?.nombre);
-    if (!nombreLimpio) return null;
-    const encontrado = productos.find(
-      (p) => limpiarNombreProducto(p.nombre) === nombreLimpio
-    );
-    return encontrado?.id || null;
-  };
-
-  const descontarStockPorPedidoVendido = async (pedido) => {
-    if (!storeId || !Array.isArray(pedido?.items) || pedido.items.length === 0) return;
-    if (pedido.stockDescontado) return;
-
-    const planDescuento = new Map();
-    for (const it of pedido.items) {
-      const productId = resolverIdProducto(it);
-      const cant = Number(it?.cantidad) || 0;
-      if (!productId || cant <= 0) continue;
-
-      const talleDetectado = it?.talle || extraerTalleDesdeTexto(it?.nombre);
-      const entrada = planDescuento.get(productId) || { total: 0, porTalle: new Map() };
-      entrada.total += cant;
-      if (talleDetectado) {
-        const keyNorm = normalizarTalle(talleDetectado);
-        entrada.porTalle.set(keyNorm, (entrada.porTalle.get(keyNorm) || 0) + cant);
-      }
-      planDescuento.set(productId, entrada);
-    }
-
-    for (const [productId, info] of planDescuento.entries()) {
-      const prodRef = doc(db, 'comercios', storeId, 'productos', productId);
-      await runTransaction(db, async (transaction) => {
-        const snap = await transaction.get(prodRef);
-        if (!snap.exists()) return;
-        const dataProd = snap.data();
-        if (dataProd.disponibilidad !== 'con_stock') return;
-
-        if (
-          dataProd.stockPorTalle &&
-          typeof dataProd.stockPorTalle === 'object' &&
-          info.porTalle.size > 0
-        ) {
-          const actualizadoPorTalle = { ...dataProd.stockPorTalle };
-          let sumaTotal = 0;
-
-          for (const [talleNorm, restar] of info.porTalle.entries()) {
-            const claveReal = buscarClaveTalleEnMapa(actualizadoPorTalle, talleNorm);
-            if (claveReal) {
-              actualizadoPorTalle[claveReal] = Math.max(
-                0,
-                (Number(actualizadoPorTalle[claveReal]) || 0) - restar
-              );
-            }
-          }
-
-          for (const val of Object.values(actualizadoPorTalle)) {
-            sumaTotal += Math.max(0, Number(val) || 0);
-          }
-
-          transaction.update(prodRef, {
-            stockPorTalle: actualizadoPorTalle,
-            stock: sumaTotal
-          });
-        } else if (dataProd.stock !== null && dataProd.stock !== undefined) {
-          const stockActual = Math.max(0, Number(dataProd.stock) || 0);
-          transaction.update(prodRef, { stock: Math.max(0, stockActual - info.total) });
-        }
-      });
-    }
-  };
-
-  const handleResolverPedido = async (pedido, nuevoEstado) => {
-    if (!storeId || !pedido?.id || procesandoPedidoId) return;
-    setProcesandoPedidoId(pedido.id);
-
-    try {
-      const pedidoRef = doc(db, 'comercios', storeId, 'pedidos', pedido.id);
-
-      if (nuevoEstado === 'vendido') {
-        await descontarStockPorPedidoVendido(pedido);
-        await updateDoc(pedidoRef, {
-          estado: 'vendido',
-          atendido: true,
-          stockDescontado: true,
-          vendidoEn: serverTimestamp()
-        });
-      } else {
-        await updateDoc(pedidoRef, {
-          estado: 'rechazado',
-          atendido: false,
-          rechazadoEn: serverTimestamp()
-        });
-      }
-
-      setPedidosRecientes((prev) =>
-        prev.map((p) =>
-          p.id === pedido.id
-            ? {
-                ...p,
-                estado: nuevoEstado,
-                atendido: nuevoEstado === 'vendido',
-                stockDescontado: nuevoEstado === 'vendido' ? true : Boolean(p.stockDescontado)
-              }
-            : p
-        )
-      );
-
-      if (nuevoEstado === 'vendido') {
-        const prodSnapshot = await getDocs(collection(db, 'comercios', storeId, 'productos'));
-        setProductos(prodSnapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
-      }
-    } catch (error) {
-      console.error('Error al resolver pedido:', error);
-      alert('No se pudo actualizar el estado del pedido. Intentá nuevamente.');
-    } finally {
-      setProcesandoPedidoId(null);
-    }
-  };
-
-  const handleSeleccionarTema = async (nuevoTemaId) => {
-    setColorTema(nuevoTemaId);
-    setGuardandoTema(true);
-
-    try {
-      const comercioActual = (() => {
-        try {
-          return JSON.parse(localStorage.getItem('valhalla_comercio')) || {};
-        } catch {
-          return {};
-        }
-      })();
-
-      localStorage.setItem(
-        'valhalla_comercio',
-        JSON.stringify({ ...comercioActual, colorTema: nuevoTemaId })
-      );
-      window.dispatchEvent(
-        new CustomEvent('valhalla:tema-cambiado', { detail: { colorTema: nuevoTemaId } })
-      );
-
-      if (storeId) {
-        const comercioDocRef = doc(db, 'comercios', storeId);
-        await updateDoc(comercioDocRef, { colorTema: nuevoTemaId });
-      }
-    } catch (error) {
-      console.error('Error al guardar el tema del comercio:', error);
-    } finally {
-      setGuardandoTema(false);
     }
   };
 
@@ -933,10 +752,7 @@ export const Home = ({ vistaAdmin }) => {
           setGuardandoBanner(false);
           return;
         }
-        const comercioDocRef = doc(db, 'comercios', storeId);
-        await updateDoc(comercioDocRef, {
-          bannerUrl: urlLimpia
-        });
+        await updateDoc(doc(db, 'comercios', storeId), { bannerUrl: urlLimpia });
       }
 
       setBannerComercio(urlLimpia);
@@ -955,10 +771,10 @@ export const Home = ({ vistaAdmin }) => {
   };
 
   const handleAbrirModalProducto = () => {
-    setAvisoProd('');
     setProductoEditandoId(null);
     const categoriaSugerida = filtroCat !== 'Todos' ? filtroCat : categoriasEditables[0] || '';
-    setNuevoProd(estadoInicialProducto(categoriaSugerida));
+    const catObj = categoriasDocs.find((c) => c.nombre === categoriaSugerida);
+    setNuevoProd(estadoInicialProducto(categoriaSugerida, catObj?.id || ''));
     setModalProdOpen(true);
   };
 
@@ -969,48 +785,28 @@ export const Home = ({ vistaAdmin }) => {
     const tipoPromoDetectado = esRelampago
       ? 'relampago_contado'
       : esOutlet
-      ? 'outlet'
-      : 'oferta';
+        ? 'outlet'
+        : product.tipoPromo || 'oferta';
 
-    const tallesPrevios =
-      Array.isArray(product.talles) && product.talles.length > 0 ? product.talles : [];
-    const mapaStockTalles = {};
-    const mapaPrecioTalles = {};
-    const precioBase =
-      product.precioOferta !== undefined && product.precioOferta !== null
-        ? String(product.precioOferta)
-        : product.precio
-        ? String(product.precio)
-        : '';
-
-    for (const t of tallesPrevios) {
-      mapaStockTalles[t] =
-        product.stockPorTalle && product.stockPorTalle[t] !== undefined
-          ? String(product.stockPorTalle[t])
-          : '0';
-      mapaPrecioTalles[t] =
-        product.precioPorTalle && product.precioPorTalle[t] !== undefined
-          ? String(product.precioPorTalle[t])
-          : precioBase;
-    }
-
-    setAvisoProd('');
     setProductoEditandoId(product.id);
     setNuevoProd({
+      ...estadoInicialProducto(
+        product.categoria || categoriasEditables[0] || '',
+        resolverCategoriaIdProducto(product)
+      ),
       nombre: product.nombre || '',
-      precioOferta: precioBase,
-      imagen: imgsPrevias[0] || product.imagen || '',
+      precioOferta:
+        product.precioOferta !== undefined && product.precioOferta !== null
+          ? String(product.precioOferta)
+          : product.precio !== undefined && product.precio !== null
+            ? String(product.precio)
+            : '',
+      imagen: imgsPrevias[0] || '',
       imagenes: imgsPrevias,
-      categoria:
-        product.categoria || (filtroCat !== 'Todos' ? filtroCat : categoriasEditables[0] || ''),
+      categoria: product.categoria || categoriasEditables[0] || '',
       tipoPromo: tipoPromoDetectado,
-      etiqueta:
-        tipoPromoDetectado === 'relampago_contado'
-          ? 'RELÁMPAGO · CONTADO'
-          : tipoPromoDetectado === 'outlet'
-          ? 'OUTLET'
-          : product.etiqueta || 'OFERTA',
-      soloContado: tipoPromoDetectado === 'relampago_contado',
+      etiqueta: product.etiqueta || 'OFERTA',
+      soloContado: Boolean(product.soloContado || esRelampago),
       precioRelampago:
         product.precioRelampago !== undefined && product.precioRelampago !== null
           ? String(product.precioRelampago)
@@ -1020,345 +816,93 @@ export const Home = ({ vistaAdmin }) => {
           ? String(product.precioOutlet)
           : '',
       motivoOutlet: product.motivoOutlet || '',
-      disponibilidad:
-        product.disponibilidad === 'con_stock' || product.disponibilidad === 'por_pedido'
-          ? product.disponibilidad
-          : 'normal',
+      disponibilidad: product.disponibilidad || 'normal',
       stock:
-        product.stock !== undefined && product.stock !== null ? String(product.stock) : '',
-      stockPorTalle: mapaStockTalles,
-      precioPorTalle: mapaPrecioTalles,
+        product.stock !== undefined && product.stock !== null
+          ? String(product.stock)
+          : '',
+      stockPorTalle: product.stockPorTalle || {},
+      precioPorTalle: product.precioPorTalle || {},
       demoraPedido: product.demoraPedido || '',
-      usaTalles: Boolean(product.usaTalles || tallesPrevios.length > 0),
-      tallesInput: tallesPrevios.length > 0 ? tallesPrevios.join(', ') : '',
+      usaTalles: Boolean(product.usaTalles),
+      tallesInput: Array.isArray(product.talles) ? product.talles.join(', ') : '',
       descripcion: product.descripcion || '',
-      fichaMarca: obtenerValorFicha(product.fichaTecnica, 'Marca'),
-      fichaMaterial: obtenerValorFicha(product.fichaTecnica, 'Material'),
-      fichaMedidas: obtenerValorFicha(product.fichaTecnica, 'Medidas'),
+      fichaMarca: obtenerValorFicha(product.fichaTecnica, 'marca'),
+      fichaMaterial: obtenerValorFicha(product.fichaTecnica, 'material'),
+      fichaMedidas: obtenerValorFicha(product.fichaTecnica, 'medidas'),
       camposExtra: extraerCamposExtraFicha(product.fichaTecnica)
     });
     setModalProdOpen(true);
   };
 
-  const handleEliminarProducto = async (product) => {
-    if (!storeId || !product?.id) return;
-    const confirmado = window.confirm(
-      `¿Eliminar el producto "${product.nombre}"? Esta acción no se puede deshacer.`
-    );
-    if (!confirmado) return;
+  const handleProductoGuardado = (prodGuardado) => {
+    setProductos((prev) => {
+      const sinAnterior = prev.filter((p) => p.id !== productoEditandoId && p.id !== prodGuardado.id);
+      return [prodGuardado, ...sinAnterior];
+    });
+    if (prodGuardado.tipoPromo === 'relampago_contado' && !relampagoActivo) {
+      const duracionStr = comercioGuardado.duracionRelampagoHHMM || '01:00';
+      const msDuracion = parsearDuracionHHMM(duracionStr);
+      actualizarExpiracionRelampago(
+        Date.now() + (msDuracion > 0 ? msDuracion : 60 * 1000)
+      ).catch(() => {});
+    }
+  };
 
+  const handleEliminarProducto = async (productOrId) => {
+    const product =
+      typeof productOrId === 'string'
+        ? productos.find((p) => p.id === productOrId)
+        : productOrId;
+    if (!storeId || !product?.id) return;
+    const ref = docProductoRef(product);
+    if (!ref) return;
     try {
-      await deleteDoc(doc(db, 'comercios', storeId, 'productos', product.id));
-      setProductos((prev) => prev.filter((item) => item.id !== product.id));
+      await deleteDoc(ref);
+      setProductos((prev) => prev.filter((p) => p.id !== product.id));
     } catch (error) {
-      console.error('Error al eliminar producto en Firebase:', error);
-      alert('No se pudo eliminar el producto. Intentá nuevamente.');
+      console.error('Error al eliminar producto:', error);
     }
   };
 
   const handleEliminarCategoria = async (categoriaObj) => {
-    if (!storeId || !categoriaObj?.id || categoriaObj.nombre === 'Todos') return;
-    const confirmado = window.confirm(
-      `¿Eliminar la categoría "${categoriaObj.nombre}"? Los productos ya cargados no se borrarán.`
-    );
-    if (!confirmado) return;
-
+    if (!storeId || !categoriaObj?.id || categoriaObj.id === '__todos__') return;
     try {
+      const prodsSnap = await getDocs(
+        collection(db, 'comercios', storeId, 'categorias', categoriaObj.id, 'productos')
+      );
+      await Promise.all(prodsSnap.docs.map((d) => deleteDoc(d.ref)));
+
       await deleteDoc(doc(db, 'comercios', storeId, 'categorias', categoriaObj.id));
       setCategoriasDocs((prev) => prev.filter((c) => c.id !== categoriaObj.id));
+      setProductos((prev) => prev.filter((p) => p.categoriaId !== categoriaObj.id));
       if (filtroCat === categoriaObj.nombre) {
         setFiltroCat('Todos');
       }
     } catch (error) {
-      console.error('Error al eliminar categoría en Firebase:', error);
-      alert('No se pudo eliminar la categoría. Intentá nuevamente.');
+      console.error('Error al eliminar categoría:', error);
     }
   };
-
-  const handleAgregarCampoExtra = () => {
-    setNuevoProd((prev) => ({
-      ...prev,
-      camposExtra: [
-        ...(prev.camposExtra || []),
-        { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, clave: '', valor: '' }
-      ]
-    }));
-  };
-
-  const handleCambioCampoExtra = (idCampo, campoPropiedad, nuevoValor) => {
-    setNuevoProd((prev) => ({
-      ...prev,
-      camposExtra: (prev.camposExtra || []).map((item) =>
-        item.id === idCampo ? { ...item, [campoPropiedad]: nuevoValor } : item
-      )
-    }));
-  };
-
-  const handleEliminarCampoExtra = (idCampo) => {
-    setNuevoProd((prev) => ({
-      ...prev,
-      camposExtra: (prev.camposExtra || []).filter((item) => item.id !== idCampo)
-    }));
-  };
-
-  const handleImagenesChange = async (e) => {
-    const archivosSeleccionados = Array.from(e.target.files || []);
-    if (archivosSeleccionados.length === 0) return;
-
-    const cupoDisponible = MAX_IMAGENES_PRODUCTO - (nuevoProd.imagenes?.length || 0);
-    if (cupoDisponible <= 0) {
-      setAvisoProd(`Solo se permiten hasta ${MAX_IMAGENES_PRODUCTO} imágenes por producto.`);
-      e.target.value = '';
-      return;
-    }
-
-    const archivosAProcesar = archivosSeleccionados.slice(0, cupoDisponible);
-
-    try {
-      setAvisoProd('');
-      const imagenesComprimidas = await Promise.all(
-        archivosAProcesar.map((file) =>
-          comprimirImagenEnNavegador(file, MAX_ANCHO_IMAGEN, CALIDAD_JPEG)
-        )
-      );
-
-      setNuevoProd((prev) => {
-        const actualizadas = [...(prev.imagenes || []), ...imagenesComprimidas].slice(
-          0,
-          MAX_IMAGENES_PRODUCTO
-        );
-        return {
-          ...prev,
-          imagenes: actualizadas,
-          imagen: actualizadas[0] || ''
-        };
-      });
-    } catch (error) {
-      console.error('Error al comprimir imágenes:', error);
-      setAvisoProd('No se pudieron procesar una o más imágenes.');
-    } finally {
-      e.target.value = '';
-    }
-  };
-
-  const handleQuitarImagen = (indiceAQuitar) => {
-    setAvisoProd('');
-    setNuevoProd((prev) => {
-      const actualizadas = (prev.imagenes || []).filter((_, idx) => idx !== indiceAQuitar);
-      return {
-        ...prev,
-        imagenes: actualizadas,
-        imagen: actualizadas[0] || ''
-      };
-    });
-  };
-
-  const handleGuardarProducto = async (e) => {
-    e.preventDefault();
-    if (!storeId) return;
-
-    const listaImagenes = (nuevoProd.imagenes || []).slice(0, MAX_IMAGENES_PRODUCTO);
-
-    setGuardandoProd(true);
-    setAvisoProd('');
-    try {
-      const categoriaDestino =
-        nuevoProd.categoria ||
-        (filtroCat !== 'Todos' ? filtroCat : categoriasEditables[0] || 'General');
-
-      const arrayTalles = nuevoProd.usaTalles ? parsearTallesTexto(nuevoProd.tallesInput) : [];
-
-      const fichaTecnica = [];
-      if (nuevoProd.fichaMarca.trim()) {
-        fichaTecnica.push({ clave: 'Marca', valor: nuevoProd.fichaMarca.trim() });
-      }
-      if (nuevoProd.fichaMaterial.trim()) {
-        fichaTecnica.push({ clave: 'Material', valor: nuevoProd.fichaMaterial.trim() });
-      }
-      if (nuevoProd.fichaMedidas.trim()) {
-        fichaTecnica.push({ clave: 'Medidas', valor: nuevoProd.fichaMedidas.trim() });
-      }
-      for (const extra of nuevoProd.camposExtra || []) {
-        const claveLimpia = (extra.clave || '').trim();
-        const valorLimpio = (extra.valor || '').trim();
-        if (claveLimpia && valorLimpio) {
-          fichaTecnica.push({ clave: claveLimpia, valor: valorLimpio });
-        }
-      }
-
-      const tipoPromo = nuevoProd.tipoPromo || 'oferta';
-      const soloContado = tipoPromo === 'relampago_contado';
-      const etiquetaFinal =
-        tipoPromo === 'relampago_contado'
-          ? 'RELÁMPAGO · CONTADO'
-          : tipoPromo === 'outlet'
-          ? 'OUTLET'
-          : 'OFERTA';
-
-      const disponibilidad =
-        nuevoProd.disponibilidad === 'con_stock' || nuevoProd.disponibilidad === 'por_pedido'
-          ? nuevoProd.disponibilidad
-          : 'normal';
-
-      let stockPorTalleFinal = null;
-      let stockNumerico = null;
-
-      if (disponibilidad === 'con_stock') {
-        if (nuevoProd.usaTalles && arrayTalles.length > 0) {
-          stockPorTalleFinal = {};
-          let sumaTalles = 0;
-          for (const t of arrayTalles) {
-            const cantT = Math.max(0, Math.min(999, Number(nuevoProd.stockPorTalle?.[t]) || 0));
-            stockPorTalleFinal[t] = cantT;
-            sumaTalles += cantT;
-          }
-          stockNumerico = sumaTalles;
-        } else {
-          stockNumerico = Math.max(0, Math.min(999, Number(nuevoProd.stock) || 0));
-        }
-      }
-
-      const precioBaseNumerico = Number(nuevoProd.precioOferta) || 0;
-      let precioPorTalleFinal = null;
-      let precioOfertaFinal = precioBaseNumerico;
-
-      if (nuevoProd.usaTalles && arrayTalles.length > 0) {
-        precioPorTalleFinal = {};
-        const preciosValidos = [];
-        for (const t of arrayTalles) {
-          const valorRaw = nuevoProd.precioPorTalle?.[t];
-          const precioT =
-            valorRaw !== undefined && valorRaw !== '' && Number(valorRaw) > 0
-              ? Number(valorRaw)
-              : precioBaseNumerico;
-          precioPorTalleFinal[t] = precioT;
-          if (precioT > 0) preciosValidos.push(precioT);
-        }
-        if (precioOfertaFinal <= 0 && preciosValidos.length > 0) {
-          precioOfertaFinal = Math.min(...preciosValidos);
-        }
-      }
-
-      const demoraPedido =
-        disponibilidad === 'por_pedido' ? (nuevoProd.demoraPedido || '').trim() : '';
-
-      const baseImagenes =
-        listaImagenes.length > 0
-          ? listaImagenes
-          : nuevoProd.imagen
-          ? [nuevoProd.imagen]
-          : [BANNER_POR_DEFECTO];
-
-      const armarPayload = (imgs) => ({
-        nombre: nuevoProd.nombre.trim(),
-        categoria: categoriaDestino.trim(),
-        precioAnterior: 0,
-        precioOferta: precioOfertaFinal,
-        precioPorTalle: precioPorTalleFinal,
-        imagen: imgs[0] || BANNER_POR_DEFECTO,
-        imagenes: imgs,
-        descripcion: nuevoProd.descripcion.trim(),
-        fichaTecnica,
-        tipoPromo,
-        enRelampago: tipoPromo === 'relampago_contado',
-        enOutlet: tipoPromo === 'outlet',
-        etiqueta: etiquetaFinal,
-        soloContado,
-        precioRelampago:
-          tipoPromo === 'relampago_contado' ? Number(nuevoProd.precioRelampago) || 0 : null,
-        precioOutlet: tipoPromo === 'outlet' ? Number(nuevoProd.precioOutlet) || 0 : null,
-        motivoOutlet: tipoPromo === 'outlet' ? (nuevoProd.motivoOutlet || '').trim() : '',
-        disponibilidad,
-        stock: stockNumerico,
-        stockPorTalle: stockPorTalleFinal,
-        demoraPedido,
-        usaTalles: nuevoProd.usaTalles,
-        talles: arrayTalles
-      });
-
-      const imagenesFinales = await comprimirListaSiExcedeLimite(baseImagenes, armarPayload);
-      const datosProducto = armarPayload(imagenesFinales);
-
-      const pesoEstimado = estimarBytesUtf8(datosProducto);
-      if (pesoEstimado > LIMITE_BYTES_FIRESTORE_SEGURO) {
-        setAvisoProd(
-          `El producto pesa ${(pesoEstimado / 1024).toFixed(0)} KB y supera el límite seguro de Firestore (1 MB). Quitá una imagen o usá fotos más livianas.`
-        );
-        setGuardandoProd(false);
-        return;
-      }
-
-      if (productoEditandoId) {
-        await updateDoc(
-          doc(db, 'comercios', storeId, 'productos', productoEditandoId),
-          datosProducto
-        );
-      } else {
-        await addDoc(collection(db, 'comercios', storeId, 'productos'), datosProducto);
-      }
-
-      setModalProdOpen(false);
-      setProductoEditandoId(null);
-      setNuevoProd(estadoInicialProducto());
-      fetchDataFromFirebase();
-    } catch (error) {
-      console.error('Error al guardar producto:', error);
-      setAvisoProd(
-        'Firestore rechazó el guardado (probablemente por tamaño de imágenes). Probá con menos fotos o menor resolución.'
-      );
-    } finally {
-      setGuardandoProd(false);
-    }
-  };
-
-  const handleCrearCategoria = async (e) => {
-    e.preventDefault();
-    if (!nuevaCat.trim() || !storeId) return;
-
-    try {
-      await addDoc(collection(db, 'comercios', storeId, 'categorias'), { nombre: nuevaCat.trim() });
-      setNuevaCat('');
-      setModalCatOpen(false);
-      fetchDataFromFirebase();
-    } catch (error) {
-      console.error('Error al guardar categoría en Firebase:', error);
-    }
-  };
-
-  const baseFiltrada = productos.filter((p) => {
-    const pasaCategoria =
-      filtroCat === 'Todos' ||
-      p.categoria?.trim().toLowerCase() === filtroCat.trim().toLowerCase();
-    const pasaBusqueda = coincideConBusqueda(p, busqueda);
-    return pasaCategoria && pasaBusqueda;
-  });
-
-  const productosRelampago = relampagoActivo
-    ? baseFiltrada.filter((p) => esProductoRelampagoMarcado(p))
-    : [];
-  const productosOutlet = baseFiltrada.filter((p) => esProductoOutlet(p));
-  const productosCatalogo = baseFiltrada;
-
-  const pedidosPendientes = pedidosRecientes.filter(
-    (ped) => (ped.estado || (ped.atendido ? 'vendido' : 'pendiente')) === 'pendiente'
-  );
-  const totalVendidos = pedidosRecientes.filter(
-    (ped) => (ped.estado || (ped.atendido ? 'vendido' : 'pendiente')) === 'vendido'
-  ).length;
-  const totalRechazados = pedidosRecientes.filter((ped) => ped.estado === 'rechazado').length;
 
   const nombreComercioMostrar =
-    comercioGuardado.name || comercioGuardado.nombreComercio || 'Mi Tienda';
+    comercioGuardado.name || comercioGuardado.nombreComercio || 'Valhalla Store';
+
   const bannerSrc = !bannerError && bannerComercio ? bannerComercio : BANNER_POR_DEFECTO;
-  const cantidadImagenesActuales = nuevoProd.imagenes?.length || 0;
 
-  const imagenesCarruselActual = obtenerImagenesProducto(carruselProducto);
-  const slidesCarrusel =
-    imagenesCarruselActual.length > 0 ? imagenesCarruselActual : [BANNER_POR_DEFECTO];
+  const productosFiltradosBase = productos.filter((product) => {
+    const coincideCat =
+      filtroCat === 'Todos' ||
+      String(product.categoria || '').toLowerCase() === filtroCat.toLowerCase();
+    return coincideCat && coincideConBusqueda(product, busqueda);
+  });
 
-  const tallesFormularioActuales = nuevoProd.usaTalles
-    ? parsearTallesTexto(nuevoProd.tallesInput)
-    : [];
+  const productosRelampago = productosFiltradosBase.filter((p) =>
+    esProductoRelampagoMarcado(p)
+  );
+  const productosOutlet = productosFiltradosBase.filter((p) => esProductoOutlet(p));
+  const productosCatalogo = productosFiltradosBase;
+
+  const slidesCarrusel = carruselProducto ? obtenerImagenesProducto(carruselProducto) : [];
 
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-6 min-w-0 space-y-6">
@@ -1434,191 +978,41 @@ export const Home = ({ vistaAdmin }) => {
         </div>
       </div>
 
+      {/* Barra de Gestión de Catálogo */}
       {vistaAdmin && (
         <div
-          className={`bg-white border-2 ${tema.bordeDestacado} rounded-3xl p-4 sm:p-5 shadow-xl shadow-slate-200/50 flex flex-col gap-4 text-slate-800`}
+          className={`bg-white border-2 ${tema.bordeDestacado} rounded-3xl p-4 sm:p-5 shadow-xl shadow-slate-200/50 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-slate-800`}
         >
-          <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-            <div className="flex items-center gap-3 w-full md:w-auto min-w-0">
-              <div
-                className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl border flex items-center justify-center shrink-0 shadow-inner ${tema.iconoSuave}`}
-              >
-                <i className="bx bx-shield-alt-2 text-2xl font-black"></i>
-              </div>
-              <div className="min-w-0">
-                <span
-                  className={`text-[10px] font-black uppercase tracking-widest inline-block px-2.5 py-0.5 rounded-full mb-1 border truncate max-w-full ${tema.badgeSuave}`}
-                >
-                  Panel Exclusivo Multi-Comercio ({nombreComercioMostrar})
-                </span>
-                <h2 className="text-sm sm:text-base md:text-lg font-black text-slate-900 truncate">
-                  Gestión de Catálogo ({filtroCat})
-                </h2>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleAbrirModalProducto}
-              disabled={categoriasEditables.length === 0}
-              className={`w-full md:w-auto font-black px-5 py-3 rounded-2xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow transition-all cursor-pointer shrink-0 ${
-                categoriasEditables.length === 0
-                  ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
-                  : `${tema.botonPrimario} active:scale-95`
-              }`}
+          <div className="flex items-center gap-3 w-full md:w-auto min-w-0">
+            <div
+              className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl border flex items-center justify-center shrink-0 shadow-inner ${tema.iconoSuave}`}
             >
-              <i className="bx bx-plus text-lg"></i> Agregar Producto
-            </button>
-          </div>
-
-          {/* Temporizador Oferta Relámpago (Formato HH:MM) */}
-          <form
-            onSubmit={handleIniciarRelampago}
-            className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-orange-800 bg-orange-50 border border-orange-200 px-2.5 py-1 rounded-xl">
-                🔥 Tiempo Oferta Relámpago (HH:MM):
-              </span>
-              <input
-                type="text"
-                inputMode="numeric"
-                pattern="^\d{1,2}:\d{2}$"
-                value={duracionRelampagoHHMM}
-                onChange={(e) => setDuracionRelampagoHHMM(e.target.value)}
-                placeholder="03:00"
-                title="Formato HH:MM (ej: 00:10, 01:00, 10:00)"
-                className="w-24 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-mono font-black text-slate-800 outline-none"
-              />
-              <span className="text-[11px] font-bold text-slate-400">
-                ej: 00:10 · 01:00 · 10:00
-              </span>
+              <i className="bx bx-shield-alt-2 text-2xl font-black"></i>
             </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="submit"
-                className="bg-orange-600 hover:bg-orange-700 text-white font-black px-3.5 py-1.5 rounded-xl text-[11px] uppercase tracking-wider cursor-pointer"
+            <div className="min-w-0">
+              <span
+                className={`text-[10px] font-black uppercase tracking-widest inline-block px-2.5 py-0.5 rounded-full mb-1 border truncate max-w-full ${tema.badgeSuave}`}
               >
-                {relampagoActivo ? `Reiniciar (${tiempoRestanteRelampago})` : 'Activar Cuenta'}
-              </button>
-              {relampagoActivo && (
-                <button
-                  type="button"
-                  onClick={handleFinalizarRelampago}
-                  className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-black px-3 py-1.5 rounded-xl text-[11px] uppercase tracking-wider cursor-pointer border border-slate-200"
-                >
-                  Ocultar ya
-                </button>
-              )}
-            </div>
-          </form>
-
-          {/* Selector de Tema por Comercio */}
-          <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                Tema de color de tu tienda:
+                Panel Exclusivo Multi-Comercio ({nombreComercioMostrar})
               </span>
-              {guardandoTema && (
-                <span className="text-[10px] font-bold text-slate-400 animate-pulse">
-                  Guardando...
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-              {LISTA_TEMAS_COMERCIO.map((opcionTema) => {
-                const seleccionado = tema.id === opcionTema.id;
-                return (
-                  <button
-                    key={opcionTema.id}
-                    type="button"
-                    onClick={() => handleSeleccionarTema(opcionTema.id)}
-                    aria-pressed={seleccionado}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${
-                      seleccionado
-                        ? `bg-slate-900 text-white border-slate-900 ring-2 ${opcionTema.anilloActivo}`
-                        : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
-                    }`}
-                  >
-                    <span
-                      className={`w-3 h-3 rounded-full shrink-0 ${opcionTema.swatchClass}`}
-                    ></span>
-                    <span>{opcionTema.nombre}</span>
-                  </button>
-                );
-              })}
+              <h2 className="text-sm sm:text-base md:text-lg font-black text-slate-900 truncate">
+                Gestión de Catálogo ({filtroCat})
+              </h2>
             </div>
           </div>
 
-          {/* Pedidos pendientes por WhatsApp (desaparecen al marcar Vendido o Rechazado) */}
-          <div className="pt-3 border-t border-slate-100 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">
-                Pedidos enviados por WhatsApp en espera ({pedidosPendientes.length})
-              </span>
-              <div className="flex items-center gap-2 text-[10px] font-black">
-                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  Vendidos: {totalVendidos}
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
-                  Rechazados: {totalRechazados}
-                </span>
-              </div>
-            </div>
-
-            {pedidosPendientes.length === 0 ? (
-              <p className="text-[11px] text-slate-400 bg-slate-50 border border-slate-200/80 rounded-2xl px-3 py-2.5 text-center">
-                No hay pedidos pendientes por resolver.
-              </p>
-            ) : (
-              <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
-                {pedidosPendientes.map((ped) => {
-                  const ocupado = procesandoPedidoId === ped.id;
-                  return (
-                    <div
-                      key={ped.id}
-                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-black truncate">
-                          {ped.clienteNombre || 'Cliente'} ·{' '}
-                          <span className="font-bold text-slate-700">
-                            ${Number(ped.total || 0).toLocaleString('es-AR')}
-                          </span>
-                        </p>
-                        <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                          {(ped.items || [])
-                            .map((it) => `${it.cantidad}x ${it.nombre}`)
-                            .join(', ')}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          disabled={ocupado}
-                          onClick={() => handleResolverPedido(ped, 'vendido')}
-                          className="px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider cursor-pointer border transition-colors bg-white hover:bg-emerald-600 hover:text-white text-emerald-800 border-emerald-300 disabled:opacity-50"
-                        >
-                          {ocupado ? 'Guardando...' : 'Vendido'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={ocupado}
-                          onClick={() => handleResolverPedido(ped, 'rechazado')}
-                          className="px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider cursor-pointer border transition-colors bg-white hover:bg-rose-600 hover:text-white text-rose-700 border-rose-300 disabled:opacity-50"
-                        >
-                          Rechazado
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={handleAbrirModalProducto}
+            disabled={categoriasEditables.length === 0}
+            className={`w-full md:w-auto font-black px-5 py-3 rounded-2xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow transition-all cursor-pointer shrink-0 ${
+              categoriasEditables.length === 0
+                ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
+                : `${tema.botonPrimario} active:scale-95`
+            }`}
+          >
+            <i className="bx bx-plus text-lg"></i> Agregar Producto
+          </button>
         </div>
       )}
 
@@ -1641,7 +1035,7 @@ export const Home = ({ vistaAdmin }) => {
             Aún no hay categorías creadas para este comercio
           </p>
           <p className="text-xs text-slate-500 mt-1 mb-5">
-            Crea tu primera categoría para organizar tu inventario privado.
+            Creá tu primera categoría para organizar tu inventario privado.
           </p>
           <button
             type="button"
@@ -1653,7 +1047,6 @@ export const Home = ({ vistaAdmin }) => {
         </div>
       ) : (
         <div className="space-y-8">
-          {/* Sección Fuego: Oferta Relámpago (Solo de Contado) - Desaparece y limpia al vencer */}
           {relampagoActivo && productosRelampago.length > 0 && (
             <section className="bg-orange-50/70 border-2 border-orange-300 rounded-3xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1675,7 +1068,7 @@ export const Home = ({ vistaAdmin }) => {
                     modoSeccion="relampago"
                     tema={tema}
                     onEditProduct={handleEditarProducto}
-                    onDeleteProduct={handleEliminarProducto}
+                    onDeleteProduct={() => handleEliminarProducto(product)}
                     onToggleOutlet={handleToggleOutlet}
                     onToggleRelampago={handleToggleRelampago}
                     onTogglePorPedido={handleTogglePorPedido}
@@ -1686,7 +1079,6 @@ export const Home = ({ vistaAdmin }) => {
             </section>
           )}
 
-          {/* Sección Outlet en la misma pantalla */}
           {productosOutlet.length > 0 && (
             <section className="bg-white border-2 border-slate-200 rounded-3xl p-4 sm:p-5 space-y-4 shadow-xs">
               <div className="flex items-center justify-between gap-2">
@@ -1694,7 +1086,8 @@ export const Home = ({ vistaAdmin }) => {
                   <span>🏷️ Outlet</span>
                 </h2>
                 <span className="text-[11px] font-bold text-slate-500">
-                  {productosOutlet.length} {productosOutlet.length === 1 ? 'producto' : 'productos'}
+                  {productosOutlet.length}{' '}
+                  {productosOutlet.length === 1 ? 'producto' : 'productos'}
                 </span>
               </div>
 
@@ -1708,7 +1101,7 @@ export const Home = ({ vistaAdmin }) => {
                     modoSeccion="outlet"
                     tema={tema}
                     onEditProduct={handleEditarProducto}
-                    onDeleteProduct={handleEliminarProducto}
+                    onDeleteProduct={() => handleEliminarProducto(product)}
                     onToggleOutlet={handleToggleOutlet}
                     onToggleRelampago={handleToggleRelampago}
                     onTogglePorPedido={handleTogglePorPedido}
@@ -1719,7 +1112,6 @@ export const Home = ({ vistaAdmin }) => {
             </section>
           )}
 
-          {/* Catálogo General / Filtrado */}
           <section className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-slate-900">
@@ -1759,7 +1151,7 @@ export const Home = ({ vistaAdmin }) => {
                     modoSeccion="general"
                     tema={tema}
                     onEditProduct={handleEditarProducto}
-                    onDeleteProduct={handleEliminarProducto}
+                    onDeleteProduct={() => handleEliminarProducto(product)}
                     onToggleOutlet={handleToggleOutlet}
                     onToggleRelampago={handleToggleRelampago}
                     onTogglePorPedido={handleTogglePorPedido}
@@ -1772,7 +1164,32 @@ export const Home = ({ vistaAdmin }) => {
         </div>
       )}
 
-      {/* Modal Rápido: Configurar Precio Momentáneo de Oferta Relámpago */}
+      {/* Modal Categorías */}
+      <CategoryModal
+        isOpen={modalCatOpen}
+        onClose={() => setModalCatOpen(false)}
+        storeId={storeId}
+        categoriasExistentes={categoriasDocs}
+        tema={tema}
+        onCategoryCreated={(nuevaCategoria) => {
+          setCategoriasDocs((prev) => [...prev, nuevaCategoria]);
+          setFiltroCat(nuevaCategoria.nombre);
+        }}
+      />
+
+      {/* Modal Productos (Alta / Edición) */}
+      <ProductModal
+        isOpen={modalProdOpen}
+        onClose={() => setModalProdOpen(false)}
+        storeId={storeId}
+        categoriasDocs={categoriasDocs}
+        productoEditandoId={productoEditandoId}
+        productoInicial={nuevoProd}
+        tema={tema}
+        onSaved={handleProductoGuardado}
+      />
+
+      {/* Modal Rápido: Oferta Relámpago */}
       {modalRelampagoProd && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border-2 border-orange-300 relative">
@@ -1831,7 +1248,7 @@ export const Home = ({ vistaAdmin }) => {
                   required
                   value={duracionModalRelampagoHHMM}
                   onChange={(e) => setDuracionModalRelampagoHHMM(e.target.value)}
-                  placeholder="03:00"
+                  placeholder="01:00"
                   className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-sm font-mono font-black text-slate-800 outline-none"
                 />
                 <span className="text-[10px] text-slate-400 font-medium block mt-1">
@@ -1853,7 +1270,7 @@ export const Home = ({ vistaAdmin }) => {
         </div>
       )}
 
-      {/* Modal Rápido: Configurar Rebaja y Motivo de Outlet */}
+      {/* Modal Rápido: Outlet */}
       {modalOutletProd && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 relative">
@@ -1901,7 +1318,7 @@ export const Home = ({ vistaAdmin }) => {
 
               <div>
                 <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
-                  Motivo / detalle (rayado, caja dañada, último talle, etc.)
+                  Motivo / detalle
                 </label>
                 <textarea
                   rows={2}
@@ -2028,607 +1445,60 @@ export const Home = ({ vistaAdmin }) => {
       {/* Modal Configurar Banner del Comercio */}
       {modalBannerOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 transition-all duration-300">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-100 relative max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 relative">
             <button
               type="button"
               onClick={() => setModalBannerOpen(false)}
-              className="absolute top-5 right-5 text-slate-400 hover:text-slate-700 bg-slate-100 hover:bg-slate-200 w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm transition-colors cursor-pointer"
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 bg-slate-100 hover:bg-slate-200 w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm cursor-pointer"
             >
               ✕
             </button>
-            <div className="mb-4">
-              <span
-                className={`text-[10px] font-black tracking-widest uppercase px-2.5 py-1 rounded-full border ${tema.badgeSuave}`}
-              >
-                Identidad Visual
-              </span>
-              <h3 className="text-lg font-black text-slate-900 tracking-tight mt-2">
-                Banner de {nombreComercioMostrar}
-              </h3>
-            </div>
 
-            <div
-              className={`border rounded-2xl p-3 mb-4 text-[11px] leading-relaxed ${tema.panelTalles}`}
+            <h3 className="text-lg font-black text-slate-900 mb-3">
+              Cambiar Banner del Comercio
+            </h3>
+
+            {avisoBanner && (
+              <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-2xl px-3 py-2 mb-3">
+                {avisoBanner}
+              </p>
+            )}
+
+            <form
+              onSubmit={handleGuardarBanner}
+              className="space-y-3.5 text-xs font-bold text-slate-600"
             >
-              <p className="font-black uppercase tracking-wider text-[10px] mb-1">
-                💡 Medida recomendada para que quede perfecto:
-              </p>
-              <p className="font-semibold">
-                Usá una imagen <strong>horizontal (apaisada)</strong> de{' '}
-                <strong>1200 × 300 px</strong> o <strong>1200 × 400 px</strong> (proporción{' '}
-                <strong>4:1</strong> o <strong>3:1</strong>, aprox. <strong>31,7 × 7,9 cm</strong> o{' '}
-                <strong>31,7 × 10,6 cm</strong> a 96 ppp) en formato <strong>JPG o PNG</strong>.
-              </p>
-              <p className="font-normal text-slate-600 mt-1">
-                Centrá tu logo o diseño principal en el medio y evitá poner textos chicos en los
-                bordes inferiores o en la esquina inferior derecha (donde va el botón{' '}
-                <em>Cambiar Banner</em>).
-              </p>
-            </div>
-
-            <form onSubmit={handleGuardarBanner} className="space-y-4 text-xs font-bold text-slate-600">
               <div>
-                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
-                  Subir Imagen desde el Dispositivo
+                <label className="block uppercase tracking-wider mb-1 text-[10px] text-slate-500">
+                  Subir imagen
                 </label>
                 <input
                   type="file"
                   accept="image/*"
                   onChange={handleBannerArchivoChange}
-                  className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-sm text-slate-800 font-normal file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black cursor-pointer outline-none transition-all ${tema.fileBtn}`}
+                  className="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-slate-100 file:text-slate-800 hover:file:bg-slate-200 cursor-pointer"
                 />
               </div>
 
               <div>
-                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
-                  O Pegar URL de Imagen
+                <label className="block uppercase tracking-wider mb-1 text-[10px] text-slate-500">
+                  O URL de imagen
                 </label>
                 <input
                   type="text"
                   value={bannerUrlInput}
                   onChange={(e) => setBannerUrlInput(e.target.value)}
                   placeholder="https://..."
-                  className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 font-normal placeholder-slate-400 focus:bg-white focus:ring-2 outline-none transition-all ${tema.inputFoco}`}
+                  className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-sm text-slate-800 font-normal outline-none focus:bg-white focus:ring-2 ${tema.inputFoco}`}
                 />
               </div>
-
-              {avisoBanner && (
-                <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-2xl p-3">
-                  {avisoBanner}
-                </p>
-              )}
 
               <button
                 type="submit"
                 disabled={guardandoBanner}
-                className={`w-full disabled:opacity-60 font-black py-3.5 rounded-2xl text-xs uppercase tracking-wider shadow-lg transition-transform active:scale-95 cursor-pointer ${tema.botonPrimario}`}
+                className={`w-full font-black py-3 rounded-2xl text-xs uppercase tracking-wider shadow cursor-pointer ${tema.botonPrimario}`}
               >
-                {guardandoBanner ? 'Guardando...' : 'Guardar Banner 🚀'}
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Nueva Categoría */}
-      {modalCatOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 transition-all duration-300">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-slate-100 relative">
-            <button
-              type="button"
-              onClick={() => setModalCatOpen(false)}
-              className="absolute top-5 right-5 text-slate-400 hover:text-slate-700 bg-slate-100 hover:bg-slate-200 w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm transition-colors cursor-pointer"
-            >
-              ✕
-            </button>
-            <div className="mb-4">
-              <span
-                className={`text-[10px] font-black tracking-widest uppercase px-2.5 py-1 rounded-full border ${tema.badgeSuave}`}
-              >
-                SaaS Config
-              </span>
-              <h3 className="text-lg font-black text-slate-900 tracking-tight mt-2">
-                Nueva Categoría
-              </h3>
-            </div>
-            <form onSubmit={handleCrearCategoria} className="space-y-4">
-              <input
-                type="text"
-                required
-                value={nuevaCat}
-                onChange={(e) => setNuevaCat(e.target.value)}
-                placeholder="Ej: Bebidas, Almacén..."
-                className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 placeholder-slate-400 focus:bg-white focus:ring-2 outline-none transition-all ${tema.inputFoco}`}
-              />
-              <button
-                type="submit"
-                className={`w-full font-black py-3.5 rounded-2xl text-xs uppercase tracking-wider shadow-lg transition-transform active:scale-95 cursor-pointer ${tema.botonPrimario}`}
-              >
-                Guardar Categoría 🚀
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Nuevo / Editar Producto */}
-      {modalProdOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 transition-all duration-300">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 md:p-8 shadow-2xl border border-slate-100 relative max-h-[90vh] overflow-y-auto">
-            <button
-              type="button"
-              onClick={() => {
-                setModalProdOpen(false);
-                setProductoEditandoId(null);
-                setAvisoProd('');
-              }}
-              className="absolute top-5 right-5 text-slate-400 hover:text-slate-700 bg-slate-100 hover:bg-slate-200 w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm transition-colors cursor-pointer"
-            >
-              ✕
-            </button>
-            <div className="mb-4">
-              <span
-                className={`text-[10px] font-black tracking-widest uppercase px-2.5 py-1 rounded-full border ${tema.badgeSuave}`}
-              >
-                Inventario SaaS
-              </span>
-              <h3 className="text-lg md:text-xl font-black text-slate-900 tracking-tight mt-2">
-                {productoEditandoId ? 'Editar Producto' : 'Nuevo Producto'}
-              </h3>
-            </div>
-            <form
-              onSubmit={handleGuardarProducto}
-              className="space-y-3.5 text-xs font-bold text-slate-600"
-            >
-              <div>
-                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
-                  Categoría
-                </label>
-                <select
-                  value={nuevoProd.categoria}
-                  onChange={(e) => setNuevoProd({ ...nuevoProd, categoria: e.target.value })}
-                  required
-                  className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 font-normal focus:bg-white focus:ring-2 outline-none transition-all ${tema.inputFoco}`}
-                >
-                  <option value="" disabled>
-                    Seleccioná una categoría
-                  </option>
-                  {categoriasEditables.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
-                  Nombre del Producto
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={nuevoProd.nombre}
-                  onChange={(e) => setNuevoProd({ ...nuevoProd, nombre: e.target.value })}
-                  className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 font-normal placeholder-slate-400 focus:bg-white focus:ring-2 outline-none transition-all ${tema.inputFoco}`}
-                  placeholder="Ej: Zapatillas Urbanas / Remera"
-                />
-              </div>
-
-              <div>
-                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
-                  Sección / Tipo de Promoción
-                </label>
-                <select
-                  value={nuevoProd.tipoPromo}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setNuevoProd((prev) => ({
-                      ...prev,
-                      tipoPromo: val,
-                      soloContado: val === 'relampago_contado',
-                      etiqueta:
-                        val === 'relampago_contado'
-                          ? 'RELÁMPAGO · CONTADO'
-                          : val === 'outlet'
-                          ? 'OUTLET'
-                          : 'OFERTA'
-                    }));
-                  }}
-                  className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 font-normal focus:bg-white focus:ring-2 outline-none transition-all ${tema.inputFoco}`}
-                >
-                  <option value="oferta">Oferta Estándar</option>
-                  <option value="outlet">🏷️ Outlet (con rebaja y motivo)</option>
-                  <option value="relampago_contado">
-                    🔥 Oferta Relámpago (Solo de Contado)
-                  </option>
-                </select>
-              </div>
-
-              {nuevoProd.tipoPromo === 'relampago_contado' && (
-                <div className="bg-orange-50 border border-orange-200 rounded-2xl p-3">
-                  <label className="block uppercase tracking-wider mb-1 text-[10px] text-orange-900">
-                    Precio momentáneo Relámpago ($)
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={nuevoProd.precioRelampago}
-                    onChange={(e) =>
-                      setNuevoProd({ ...nuevoProd, precioRelampago: e.target.value })
-                    }
-                    placeholder="Ej: 19900"
-                    className="w-full bg-white border border-orange-300 rounded-xl px-3 py-2 text-xs text-slate-900 font-black outline-none"
-                  />
-                </div>
-              )}
-
-              {nuevoProd.tipoPromo === 'outlet' && (
-                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 space-y-2">
-                  <div>
-                    <label className="block uppercase tracking-wider mb-1 text-[10px] text-amber-900">
-                      Precio de rebaja Outlet ($)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      required
-                      value={nuevoProd.precioOutlet}
-                      onChange={(e) =>
-                        setNuevoProd({ ...nuevoProd, precioOutlet: e.target.value })
-                      }
-                      placeholder="Ej: 15000"
-                      className="w-full bg-white border border-amber-300 rounded-xl px-3 py-2 text-xs text-slate-900 font-black outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block uppercase tracking-wider mb-1 text-[10px] text-amber-900">
-                      Motivo de Outlet (rayado, caja dañada, etc.)
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={nuevoProd.motivoOutlet}
-                      onChange={(e) =>
-                        setNuevoProd({ ...nuevoProd, motivoOutlet: e.target.value })
-                      }
-                      placeholder="Ej: Pequeña raya en lateral"
-                      className="w-full bg-white border border-amber-300 rounded-xl px-3 py-2 text-xs text-slate-800 font-normal outline-none"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2.5">
-                <label className="block uppercase tracking-wider text-[10px] text-slate-600">
-                  Disponibilidad / Stock (Opcional)
-                </label>
-                <select
-                  value={nuevoProd.disponibilidad}
-                  onChange={(e) =>
-                    setNuevoProd({ ...nuevoProd, disponibilidad: e.target.value })
-                  }
-                  className={`w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 font-medium outline-none ${tema.inputFoco}`}
-                >
-                  <option value="normal">Disponible (sin contador de stock)</option>
-                  <option value="con_stock">Control de Stock numérico (descuenta al comprar)</option>
-                  <option value="por_pedido">Por Pedido (etiqueta 📦 Por Pedido)</option>
-                </select>
-
-                {nuevoProd.disponibilidad === 'con_stock' && !nuevoProd.usaTalles && (
-                  <div>
-                    <label className="block text-[10px] uppercase font-bold text-slate-500 mb-1">
-                      Unidades disponibles:
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      max="999"
-                      required
-                      value={nuevoProd.stock}
-                      onChange={(e) => setNuevoProd({ ...nuevoProd, stock: e.target.value })}
-                      placeholder="Ej: 10"
-                      className={`w-24 bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-center text-slate-800 font-black outline-none ${tema.inputFoco}`}
-                    />
-                  </div>
-                )}
-
-                {nuevoProd.disponibilidad === 'por_pedido' && (
-                  <div>
-                    <label className="block text-[10px] uppercase font-bold text-slate-500 mb-1">
-                      Demora estimada (opcional):
-                    </label>
-                    <input
-                      type="text"
-                      value={nuevoProd.demoraPedido}
-                      onChange={(e) =>
-                        setNuevoProd({ ...nuevoProd, demoraPedido: e.target.value })
-                      }
-                      placeholder="Ej: 48 hs / A coordinar"
-                      className={`w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-800 font-medium outline-none ${tema.inputFoco}`}
-                    />
-                  </div>
-                )}
-              </div>
-
-              <div className={`border rounded-2xl p-3 space-y-2.5 ${tema.panelTalles}`}>
-                <label className="flex items-center gap-2 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={nuevoProd.usaTalles}
-                    onChange={(e) => setNuevoProd({ ...nuevoProd, usaTalles: e.target.checked })}
-                    className={`w-4 h-4 rounded border-slate-300 cursor-pointer ${tema.checkBox}`}
-                  />
-                  <span className="text-xs font-black">
-                    ¿Este producto vende con talles? (Remeras, Zapatillas, etc.)
-                  </span>
-                </label>
-
-                {nuevoProd.usaTalles && (
-                  <div className="pt-1 space-y-2.5">
-                    <div>
-                      <label className="block text-[10px] uppercase font-bold mb-1">
-                        Escribí los talles separados por comas:
-                      </label>
-                      <input
-                        type="text"
-                        required={nuevoProd.usaTalles}
-                        value={nuevoProd.tallesInput}
-                        onChange={(e) =>
-                          setNuevoProd({ ...nuevoProd, tallesInput: e.target.value })
-                        }
-                        placeholder="Ej: S, M, L, XL o 39, 40, 41"
-                        className={`w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-800 font-medium placeholder-slate-400 focus:ring-2 outline-none transition-all ${tema.inputFoco}`}
-                      />
-                    </div>
-
-                    {tallesFormularioActuales.length > 0 && (
-                      <div>
-                        <label className="block text-[10px] uppercase font-bold mb-1">
-                          Precio{nuevoProd.disponibilidad === 'con_stock' ? ' y stock' : ''} por talle:
-                        </label>
-                        <div className="grid grid-cols-1 gap-2">
-                          {tallesFormularioActuales.map((t) => (
-                            <div
-                              key={t}
-                              className="bg-white border border-slate-200 rounded-xl px-3 py-2 flex items-center gap-2.5"
-                            >
-                              <span className="text-[11px] font-black text-slate-800 min-w-[3.5rem] shrink-0">
-                                Talle {t}
-                              </span>
-                              <div className="flex-1 min-w-0">
-                                <span className="text-[9px] uppercase font-bold text-slate-400 block">
-                                  Precio ($)
-                                </span>
-                                <input
-                                  type="number"
-                                  min="0"
-                                  max="999999"
-                                  value={nuevoProd.precioPorTalle?.[t] ?? ''}
-                                  onChange={(e) =>
-                                    setNuevoProd((prev) => ({
-                                      ...prev,
-                                      precioPorTalle: {
-                                        ...(prev.precioPorTalle || {}),
-                                        [t]: e.target.value
-                                      }
-                                    }))
-                                  }
-                                  placeholder={nuevoProd.precioOferta || '0'}
-                                  className="w-full mt-0.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-black text-slate-900 outline-none"
-                                />
-                              </div>
-                              {nuevoProd.disponibilidad === 'con_stock' && (
-                                <div className="w-14 shrink-0">
-                                  <span className="text-[9px] uppercase font-bold text-slate-400 block text-center">
-                                    Stock
-                                  </span>
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    max="999"
-                                    value={nuevoProd.stockPorTalle?.[t] ?? ''}
-                                    onChange={(e) =>
-                                      setNuevoProd((prev) => ({
-                                        ...prev,
-                                        stockPorTalle: {
-                                          ...(prev.stockPorTalle || {}),
-                                          [t]: e.target.value
-                                        }
-                                      }))
-                                    }
-                                    placeholder="0"
-                                    className="w-full mt-0.5 bg-slate-50 border border-slate-200 rounded-lg px-1.5 py-1 text-xs text-center font-black text-slate-900 outline-none"
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                        <p className="text-[10px] font-medium text-slate-500 mt-1">
-                          Si dejás el precio de un talle vacío, se usará el precio base ($
-                          {nuevoProd.precioOferta || '0'}).
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
-                  {nuevoProd.usaTalles ? 'Precio Base ($) *' : 'Precio Normal / Oferta ($)'}
-                </label>
-                <input
-                  type="number"
-                  required
-                  value={nuevoProd.precioOferta}
-                  onChange={(e) =>
-                    setNuevoProd({ ...nuevoProd, precioOferta: e.target.value })
-                  }
-                  className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 font-normal placeholder-slate-400 focus:bg-white focus:ring-2 outline-none transition-all ${tema.inputFoco}`}
-                  placeholder="2899"
-                />
-              </div>
-
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="block text-[10px] uppercase font-black tracking-wider text-slate-700">
-                    Ficha Técnica Básica (Opcional)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleAgregarCampoExtra}
-                    className={`text-[10px] font-black uppercase tracking-wider border px-2 py-1 rounded-lg cursor-pointer ${tema.badgeSuave}`}
-                  >
-                    + Campo (Litros, etc.)
-                  </button>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] uppercase font-bold text-slate-500 mb-1">
-                    Descripción breve
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={nuevoProd.descripcion}
-                    onChange={(e) => setNuevoProd({ ...nuevoProd, descripcion: e.target.value })}
-                    placeholder="Ej: Terminación reforzada, uso diario..."
-                    className={`w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 font-normal placeholder-slate-400 focus:ring-2 outline-none transition-all resize-none ${tema.inputFoco}`}
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-[10px] uppercase font-bold text-slate-500 mb-1">
-                      Marca
-                    </label>
-                    <input
-                      type="text"
-                      value={nuevoProd.fichaMarca}
-                      onChange={(e) => setNuevoProd({ ...nuevoProd, fichaMarca: e.target.value })}
-                      placeholder="Ej: Gladius"
-                      className={`w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs text-slate-800 font-normal placeholder-slate-400 outline-none ${tema.inputFoco}`}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] uppercase font-bold text-slate-500 mb-1">
-                      Material
-                    </label>
-                    <input
-                      type="text"
-                      value={nuevoProd.fichaMaterial}
-                      onChange={(e) => setNuevoProd({ ...nuevoProd, fichaMaterial: e.target.value })}
-                      placeholder="Ej: Algodón"
-                      className={`w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs text-slate-800 font-normal placeholder-slate-400 outline-none ${tema.inputFoco}`}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] uppercase font-bold text-slate-500 mb-1">
-                      Medidas
-                    </label>
-                    <input
-                      type="text"
-                      value={nuevoProd.fichaMedidas}
-                      onChange={(e) => setNuevoProd({ ...nuevoProd, fichaMedidas: e.target.value })}
-                      placeholder="Ej: 80cm / Estándar"
-                      className={`w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs text-slate-800 font-normal placeholder-slate-400 outline-none ${tema.inputFoco}`}
-                    />
-                  </div>
-                </div>
-
-                {(nuevoProd.camposExtra || []).length > 0 && (
-                  <div className="space-y-2 pt-1">
-                    {nuevoProd.camposExtra.map((campo) => (
-                      <div key={campo.id} className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          value={campo.clave}
-                          onChange={(e) =>
-                            handleCambioCampoExtra(campo.id, 'clave', e.target.value)
-                          }
-                          placeholder="Campo (ej: Litros)"
-                          className={`w-2/5 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs text-slate-800 font-normal placeholder-slate-400 outline-none ${tema.inputFoco}`}
-                        />
-                        <input
-                          type="text"
-                          value={campo.valor}
-                          onChange={(e) =>
-                            handleCambioCampoExtra(campo.id, 'valor', e.target.value)
-                          }
-                          placeholder="Valor (ej: 5L)"
-                          className={`w-2/5 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs text-slate-800 font-normal placeholder-slate-400 outline-none ${tema.inputFoco}`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleEliminarCampoExtra(campo.id)}
-                          aria-label="Eliminar campo técnico"
-                          className="w-1/5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-xl py-1.5 text-xs font-black cursor-pointer"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
-                  Imágenes del Producto (Opcional · {cantidadImagenesActuales}/{MAX_IMAGENES_PRODUCTO} máx.)
-                </label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  disabled={cantidadImagenesActuales >= MAX_IMAGENES_PRODUCTO}
-                  onChange={handleImagenesChange}
-                  className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-sm text-slate-800 font-normal file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black disabled:opacity-60 cursor-pointer outline-none transition-all ${tema.fileBtn}`}
-                />
-
-                {cantidadImagenesActuales > 0 && (
-                  <div className="flex items-center gap-2 mt-2.5">
-                    {nuevoProd.imagenes.map((imgSrc, idx) => (
-                      <div
-                        key={idx}
-                        className="relative w-14 h-14 rounded-xl overflow-hidden border border-slate-200 bg-slate-50 shrink-0"
-                      >
-                        <img
-                          src={imgSrc}
-                          alt={`Vista previa ${idx + 1}`}
-                          className="w-full h-full object-contain"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleQuitarImagen(idx)}
-                          aria-label={`Quitar imagen ${idx + 1}`}
-                          className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center cursor-pointer"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {avisoProd && (
-                <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-2xl p-3">
-                  {avisoProd}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                disabled={guardandoProd}
-                className={`w-full disabled:opacity-60 font-black py-3.5 rounded-2xl uppercase tracking-wider text-xs md:text-sm shadow-lg transition-transform active:scale-95 cursor-pointer mt-2 ${tema.botonPrimario}`}
-              >
-                {guardandoProd
-                  ? 'Guardando...'
-                  : productoEditandoId
-                  ? 'Guardar Cambios 🚀'
-                  : 'Publicar en Mi Tienda 🚀'}
+                {guardandoBanner ? 'Guardando...' : 'Guardar Banner'}
               </button>
             </form>
           </div>

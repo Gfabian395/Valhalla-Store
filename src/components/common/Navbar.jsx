@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, NavLink } from 'react-router-dom';
 import { useCart } from '../../context/CartContext';
 import { obtenerTemaComercio } from '../../utils/temasComercio';
 
@@ -37,7 +37,7 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
     };
   }, []);
 
-  // 🔴 SAAS MULTI-TENANT: Obtenemos el ID único del comercio desde localStorage
+  // SAAS MULTI-TENANT: ID único del comercio desde localStorage
   const storeId =
     localStorage.getItem('valhalla_store_id') ||
     localStorage.getItem('valhallastore_id') ||
@@ -47,11 +47,17 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
     comercioSync.name || comercioSync.nombreComercio || 'Tienda';
   const tema = obtenerTemaComercio(colorTema || comercioSync.colorTema || 'emerald');
 
-  // Construimos la URL pública y única del catálogo de este tenant específico
-  const baseUrl = window.location.origin; // Ej: https://valhallastore.vercel.app
+  // Rutas de navegación para las pestañas superiores
+  const rutaCatalogo = storeId ? `/store/${storeId}` : '/';
+  const rutaArmado = storeId ? `/store/${storeId}/armado` : '/armado';
+  const rutaSucursal = storeId ? `/store/${storeId}/sucursal` : '/sucursal';
+  const rutaConfiguracion = '/configuracion';
+
+  // URL pública y única del catálogo de este comercio
+  const baseUrl = window.location.origin;
   const currentUrl = storeId ? `${baseUrl}/store/${storeId}` : baseUrl;
 
-  // Generación del código QR único de alta resolución basado en la URL pública de la tienda
+  // Código QR único de alta resolución basado en la URL pública de la tienda
   const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=500x500&data=${encodeURIComponent(
     currentUrl
   )}`;
@@ -66,9 +72,16 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
     window.print();
   };
 
+  const clasePestana = ({ isActive }) =>
+    `px-2.5 sm:px-3 py-1.5 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 border ${
+      isActive
+        ? `${tema.botonPrimario} shadow-xs border-transparent`
+        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+    }`;
+
   return (
     <>
-      {/* 🟢 ESTILOS DE IMPRESIÓN: Compactos para garantizar que salga exactamente en 1 sola hoja A4 */}
+      {/* ESTILOS DE IMPRESIÓN: compactos para salir en 1 sola hoja A4 */}
       <style>{`
         @media print {
           body * {
@@ -108,7 +121,7 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
       <header
         className={`bg-white/95 backdrop-blur-md text-slate-900 sticky top-0 z-40 shadow-md border-b-2 ${tema.bordeDestacado} w-full max-w-full overflow-x-clip transition-colors duration-200`}
       >
-        <div className="max-w-7xl mx-auto px-2.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-1.5 sm:gap-2 min-w-0">
+        <div className="max-w-7xl mx-auto px-2.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 min-w-0">
           {/* Logo con el Gladiador */}
           <Link to="/" className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
             <div
@@ -135,9 +148,35 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
             </div>
           </Link>
 
+          {/* Pestañas superiores: Panel, Catálogo, Pedidos / Armado, Sucursal y Configuración */}
+          <nav
+            aria-label="Secciones de la tienda"
+            className="hidden lg:flex items-center gap-1.5"
+          >
+            <NavLink to="/" end className={clasePestana}>
+              <i className="bx bx-store text-sm"></i>
+              Panel
+            </NavLink>
+            <NavLink to={rutaCatalogo} className={clasePestana}>
+              <i className="bx bx-grid-alt text-sm"></i>
+              Catálogo
+            </NavLink>
+            <NavLink to={rutaArmado} className={clasePestana}>
+              <i className="bx bx-package text-sm"></i>
+              Pedidos
+            </NavLink>
+            <NavLink to={rutaSucursal} className={clasePestana}>
+              <i className="bx bx-check-shield text-sm"></i>
+              Sucursal
+            </NavLink>
+            <NavLink to={rutaConfiguracion} className={clasePestana}>
+              <i className="bx bx-cog text-sm"></i>
+              Configuración
+            </NavLink>
+          </nav>
+
           {/* Acciones de Compartir, Carrito y Sesión */}
           <div className="flex items-center gap-1 sm:gap-2 md:gap-3 shrink-0">
-            {/* 🟢 BOTÓN FOLLETO / COMPARTIR CATÁLOGO (QR & LINK) */}
             <button
               type="button"
               onClick={() => setModalCompartirOpen(true)}
@@ -157,7 +196,6 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
               </div>
             )}
 
-            {/* Botón de Cerrar Sesión */}
             {onLogout && (
               <button
                 type="button"
@@ -171,9 +209,33 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
             )}
           </div>
         </div>
+
+        {/* Barra de pestañas secundaria para mobile / tablet */}
+        <div className="flex lg:hidden items-center gap-1.5 px-2.5 sm:px-4 pb-2 overflow-x-auto no-print">
+          <NavLink to="/" end className={clasePestana}>
+            <i className="bx bx-store text-sm"></i>
+            Panel
+          </NavLink>
+          <NavLink to={rutaCatalogo} className={clasePestana}>
+            <i className="bx bx-grid-alt text-sm"></i>
+            Catálogo
+          </NavLink>
+          <NavLink to={rutaArmado} className={clasePestana}>
+            <i className="bx bx-package text-sm"></i>
+            Pedidos
+          </NavLink>
+          <NavLink to={rutaSucursal} className={clasePestana}>
+            <i className="bx bx-check-shield text-sm"></i>
+            Sucursal
+          </NavLink>
+          <NavLink to={rutaConfiguracion} className={clasePestana}>
+            <i className="bx bx-cog text-sm"></i>
+            Configuración
+          </NavLink>
+        </div>
       </header>
 
-      {/* 🟢 MODAL FOLLETO PROFESIONAL AMPLIADO, RESPONSIVO Y CON ZONA DE IMPRESIÓN AISLADA */}
+      {/* MODAL FOLLETO PROFESIONAL */}
       {modalCompartirOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 transition-all duration-300 overflow-y-auto">
           <div className="bg-white rounded-3xl max-w-2xl sm:max-w-4xl w-full p-5 sm:p-8 shadow-2xl border border-slate-100 relative my-auto">
@@ -185,12 +247,11 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
               ✕
             </button>
 
-            {/* Encabezado del Modal (Visible en pantalla normal) */}
             <div className="no-print text-center mb-4 sm:mb-5">
               <span
                 className={`text-[10px] sm:text-xs font-black tracking-widest uppercase px-3.5 py-1 rounded-full border inline-block mb-1.5 shadow-2xs ${tema.badgeSuave}`}
               >
-                Folleto Multicomercio 🛡️ ({nombreComercio})
+                Folleto Multicomercio ({nombreComercio})
               </span>
               <h3 className="text-xl sm:text-3xl font-black text-slate-900 tracking-tight">
                 Compartí tu Catálogo
@@ -200,12 +261,10 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
               </p>
             </div>
 
-            {/* 🟢 ZONA EXCLUSIVA DE IMPRESIÓN (Contiene solo el título de la tienda, el Gladiador y su QR) */}
             <div
               id="print-area-exclusive"
               className={`bg-linear-to-b from-slate-50 to-white border-2 ${tema.cajaPrecio} rounded-3xl p-6 sm:p-10 flex flex-col items-center justify-center relative shadow-inner`}
             >
-              {/* Título de la tienda solo visible al imprimir */}
               <div className="hidden print:block text-center mb-2">
                 <h1 className="text-2xl font-black text-slate-900 uppercase tracking-wider">
                   {nombreComercio}
@@ -217,18 +276,16 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
                 </p>
               </div>
 
-              {/* Contenedor responsivo grande para apreciar al gladiador */}
               <div className="relative w-full max-w-70 sm:max-w-100 aspect-square flex items-center justify-center my-1">
                 <img
                   src="/GladiusQR.png"
                   alt="Gladiador Presentando QR"
                   className="w-full h-full object-contain drop-shadow-2xl"
                   onError={(e) => {
-                    e.target.src = '/StoreGladius.png'; // Fallback por seguridad
+                    e.target.src = '/StoreGladius.png';
                   }}
                 />
 
-                {/* 🟢 QR ÚNICO CALIBRADO EXACTAMENTE SOBRE EL PEDESTAL DE LA IMAGEN */}
                 <div
                   className={`absolute top-[38%] left-[16%] w-[38%] h-[38%] bg-white p-1.5 sm:p-2 rounded-2xl shadow-2xl border-2 ${tema.bordeDestacado} flex items-center justify-center`}
                 >
@@ -243,11 +300,10 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
               <span
                 className={`text-[11px] sm:text-sm font-bold bg-white px-4 py-1.5 rounded-full border shadow-xs mt-3 ${tema.badgeSuave}`}
               >
-                📱 Escaneá con cualquier celular
+                Escaneá con cualquier celular
               </span>
             </div>
 
-            {/* Acciones: Enlace Directo, Copiar e Imprimir (Ocultos al imprimir) */}
             <div className="space-y-3 mt-4 sm:mt-5">
               <div className="bg-slate-100 border border-slate-200 rounded-2xl px-4 py-3 text-xs sm:text-sm text-slate-700 font-mono truncate select-all text-center shadow-inner font-bold">
                 {currentUrl}
@@ -260,7 +316,7 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
                   className={`w-full font-black py-3.5 rounded-2xl text-xs sm:text-sm uppercase tracking-wider shadow-xl flex items-center justify-center gap-2 transition-transform active:scale-95 cursor-pointer ${tema.botonPrimario}`}
                 >
                   <i className={`bx ${copiado ? 'bx-check text-lg' : 'bx-copy text-lg'}`}></i>
-                  {copiado ? '¡Enlace Copiado!' : 'Copiar Enlace 🚀'}
+                  {copiado ? '¡Enlace Copiado!' : 'Copiar Enlace'}
                 </button>
 
                 <button
@@ -269,7 +325,7 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
                   className={`w-full bg-slate-900 hover:bg-slate-800 border border-slate-700 font-black py-3.5 rounded-2xl text-xs sm:text-sm uppercase tracking-wider shadow-xl flex items-center justify-center gap-2 transition-transform active:scale-95 cursor-pointer ${tema.subtituloBanner}`}
                 >
                   <i className="bx bx-printer text-lg"></i>
-                  Imprimir Folleto QR 🖨️
+                  Imprimir Folleto QR
                 </button>
               </div>
             </div>

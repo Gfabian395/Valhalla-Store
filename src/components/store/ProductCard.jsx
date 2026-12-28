@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useCart } from '../../context/CartContext';
 import { obtenerTemaComercio } from '../../utils/temasComercio';
 
@@ -13,22 +13,59 @@ const leerColorTema = () => {
   }
 };
 
-const obtenerPrecioTalle = (product, talle) => {
-  const mapa = product?.precioPorTalle;
-  if (!mapa || typeof mapa !== 'object' || !talle) return null;
+const normalizarClave = (valor) => String(valor || '').trim().toLowerCase();
 
-  if (Object.prototype.hasOwnProperty.call(mapa, talle)) {
-    const num = Number(mapa[talle]);
+const obtenerPrecioVariante = (product, varianteNombre) => {
+  if (!varianteNombre) return null;
+
+  if (Array.isArray(product?.variantes)) {
+    const encontrada = product.variantes.find(
+      (v) => normalizarClave(v?.nombre || v?.talle) === normalizarClave(varianteNombre)
+    );
+    if (encontrada && encontrada.precio !== undefined && encontrada.precio !== null) {
+      const num = Number(encontrada.precio);
+      if (Number.isFinite(num) && num > 0) return num;
+    }
+  }
+
+  const mapa = product?.precioPorTalle;
+  if (!mapa || typeof mapa !== 'object') return null;
+
+  if (Object.prototype.hasOwnProperty.call(mapa, varianteNombre)) {
+    const num = Number(mapa[varianteNombre]);
     return Number.isFinite(num) && num > 0 ? num : null;
   }
 
-  const target = String(talle).trim().toLowerCase();
-  const claveMatch = Object.keys(mapa).find(
-    (k) => String(k).trim().toLowerCase() === target
-  );
+  const target = normalizarClave(varianteNombre);
+  const claveMatch = Object.keys(mapa).find((k) => normalizarClave(k) === target);
   if (!claveMatch) return null;
   const num = Number(mapa[claveMatch]);
   return Number.isFinite(num) && num > 0 ? num : null;
+};
+
+const obtenerStockVariante = (product, varianteNombre) => {
+  if (!varianteNombre) return null;
+
+  if (Array.isArray(product?.variantes)) {
+    const encontrada = product.variantes.find(
+      (v) => normalizarClave(v?.nombre || v?.talle) === normalizarClave(varianteNombre)
+    );
+    if (encontrada && encontrada.stock !== undefined && encontrada.stock !== null) {
+      return Math.max(0, Number(encontrada.stock) || 0);
+    }
+  }
+
+  const mapa = product?.stockPorTalle;
+  if (!mapa || typeof mapa !== 'object') return null;
+
+  if (Object.prototype.hasOwnProperty.call(mapa, varianteNombre)) {
+    return Math.max(0, Number(mapa[varianteNombre]) || 0);
+  }
+
+  const target = normalizarClave(varianteNombre);
+  const claveMatch = Object.keys(mapa).find((k) => normalizarClave(k) === target);
+  if (!claveMatch) return null;
+  return Math.max(0, Number(mapa[claveMatch]) || 0);
 };
 
 export const ProductCard = ({
@@ -89,25 +126,36 @@ export const ProductCard = ({
     String(product.etiqueta || '').trim().toLowerCase() === 'outlet';
 
   const esPorPedido = product.disponibilidad === 'por_pedido';
-  const usaTalles = product.usaTalles === true || (product.talles && product.talles.length > 0);
-  const listaTalles =
-    Array.isArray(product.talles) && product.talles.length > 0
-      ? product.talles
-      : ['S', 'M', 'L', 'XL', 'XXL'];
+
+  const listaVariantes = useMemo(() => {
+    if (Array.isArray(product?.variantes) && product.variantes.length > 0) {
+      return product.variantes
+        .map((v) => String(v?.nombre || v?.talle || '').trim())
+        .filter(Boolean);
+    }
+    if (Array.isArray(product?.talles) && product.talles.length > 0) {
+      return product.talles.map((t) => String(t).trim()).filter(Boolean);
+    }
+    return [];
+  }, [product?.variantes, product?.talles]);
+
+  const usaVariantes =
+    product?.usaVariantes === true || product?.usaTalles === true || listaVariantes.length > 0;
+  const listaTalles = listaVariantes.length > 0 ? listaVariantes : ['S', 'M', 'L', 'XL', 'XXL'];
 
   const [talleSeleccionado, setTalleSeleccionado] = useState(listaTalles[0] || '');
 
   useEffect(() => {
-    if (usaTalles && listaTalles.length > 0 && !listaTalles.includes(talleSeleccionado)) {
+    if (usaVariantes && listaTalles.length > 0 && !listaTalles.includes(talleSeleccionado)) {
       setTalleSeleccionado(listaTalles[0]);
     }
-  }, [usaTalles, listaTalles, talleSeleccionado]);
+  }, [usaVariantes, listaTalles, talleSeleccionado]);
 
   const tieneStockPorTalle =
-    usaTalles &&
+    usaVariantes &&
     product.disponibilidad === 'con_stock' &&
-    product.stockPorTalle &&
-    typeof product.stockPorTalle === 'object';
+    (Array.isArray(product?.variantes) ||
+      (product?.stockPorTalle && typeof product.stockPorTalle === 'object'));
 
   const tieneStockNumericoGlobal =
     !tieneStockPorTalle &&
@@ -116,14 +164,11 @@ export const ProductCard = ({
     product.stock !== null;
 
   const stockTalleActual = tieneStockPorTalle
-    ? Math.max(0, Number(product.stockPorTalle?.[talleSeleccionado] ?? 0) || 0)
+    ? obtenerStockVariante(product, talleSeleccionado) ?? 0
     : null;
 
   const stockTotalTalles = tieneStockPorTalle
-    ? listaTalles.reduce(
-        (acc, t) => acc + Math.max(0, Number(product.stockPorTalle?.[t] ?? 0) || 0),
-        0
-      )
+    ? listaTalles.reduce((acc, t) => acc + (obtenerStockVariante(product, t) ?? 0), 0)
     : null;
 
   const stockGlobal = tieneStockNumericoGlobal ? Math.max(0, Number(product.stock) || 0) : null;
@@ -136,11 +181,11 @@ export const ProductCard = ({
   const talleSinStock = tieneStockPorTalle && stockTalleActual <= 0;
 
   const precioBaseGeneral = Number(product.precioOferta || product.precio || 0);
-  const precioTalleSeleccionado = usaTalles
-    ? obtenerPrecioTalle(product, talleSeleccionado)
+  const precioVarianteSeleccionada = usaVariantes
+    ? obtenerPrecioVariante(product, talleSeleccionado)
     : null;
   const precioNormalBase =
-    precioTalleSeleccionado !== null ? precioTalleSeleccionado : precioBaseGeneral;
+    precioVarianteSeleccionada !== null ? precioVarianteSeleccionada : precioBaseGeneral;
 
   const precioRelampagoNum = Number(product.precioRelampago || 0);
   const precioOutletNum = Number(product.precioOutlet || 0);
@@ -156,37 +201,43 @@ export const ProductCard = ({
     precioTachadoMostrar = precioNormalBase;
   }
 
-  const imagenesProducto = (() => {
-    const lista = Array.isArray(product.imagenes)
+  const imagenesProducto = useMemo(() => {
+    const lista = Array.isArray(product?.imagenes)
       ? product.imagenes.filter(Boolean)
-      : product.imagen
+      : product?.imagen
       ? [product.imagen]
       : [];
     return lista.slice(0, 3);
-  })();
+  }, [product?.imagenes, product?.imagen]);
 
   const [imagenActivaIdx, setImagenActivaIdx] = useState(0);
   const [mostrarFicha, setMostrarFicha] = useState(false);
   const [modalCarruselLocal, setModalCarruselLocal] = useState(false);
   const [carruselLocalIdx, setCarruselLocalIdx] = useState(0);
 
-  const itemsFichaTecnica = (() => {
-    if (Array.isArray(product.fichaTecnica)) {
+  const itemsFichaTecnica = useMemo(() => {
+    if (Array.isArray(product?.fichaTecnica)) {
       return product.fichaTecnica.filter((item) => item?.clave && item?.valor);
     }
-    if (product.fichaTecnica && typeof product.fichaTecnica === 'object') {
+    if (product?.fichaTecnica && typeof product.fichaTecnica === 'object') {
       return Object.entries(product.fichaTecnica)
         .filter(([, valor]) => valor !== undefined && valor !== null && String(valor).trim() !== '')
         .map(([clave, valor]) => ({ clave, valor }));
     }
     return [];
-  })();
+  }, [product?.fichaTecnica]);
 
   const tieneFicha =
-    itemsFichaTecnica.length > 0 || Boolean(product.descripcion && product.descripcion.trim());
+    itemsFichaTecnica.length > 0 || Boolean(product?.descripcion && product.descripcion.trim());
+
+  const cartItemIdObjetivo = usaVariantes
+    ? `${product.id}-${talleSeleccionado}`
+    : product.id;
 
   const cartItem = cart.find(
-    (item) => item.id === product.id && (usaTalles ? item.talle === talleSeleccionado : true)
+    (item) =>
+      (item.cartItemId && item.cartItemId === cartItemIdObjetivo) ||
+      (item.id === product.id && (usaVariantes ? item.talle === talleSeleccionado : true))
   );
 
   const quantity = cartItem ? cartItem.quantity : 0;
@@ -198,12 +249,16 @@ export const ProductCard = ({
     const imagenPrincipal = imagenesProducto[0] || product.imagen || IMAGEN_POR_DEFECTO;
     const productoParaCarrito = {
       ...product,
+      categoriaId: product.categoriaId || null,
       precioOferta: precioFinalActivo,
       precio: precioFinalActivo,
       imagen: imagenPrincipal,
-      cartItemId: usaTalles ? `${product.id}-${talleSeleccionado}` : product.id,
-      talle: usaTalles ? talleSeleccionado : null,
-      nombre: usaTalles ? `${product.nombre} (Talle: ${talleSeleccionado})` : product.nombre,
+      cartItemId: cartItemIdObjetivo,
+      talle: usaVariantes ? talleSeleccionado : null,
+      variante: usaVariantes ? talleSeleccionado : null,
+      nombre: usaVariantes
+        ? `${product.nombre} (${talleSeleccionado})`
+        : product.nombre,
       nombreBase: product.nombre,
       soloContado: esRelampago,
       esOutlet,
@@ -217,13 +272,16 @@ export const ProductCard = ({
 
   const handleSumarCantidad = () => {
     if (alcanzoLimiteStock) return;
-    updateQuantity(cartItem.cartItemId || product.id, 1);
+    updateQuantity(cartItem?.cartItemId || product.id, 1);
   };
 
   const formatearPrecio = (precio) => {
     const numero = Number(precio);
     if (isNaN(numero)) return precio;
-    return numero.toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+    return numero.toLocaleString('es-AR', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0
+    });
   };
 
   const indiceSeguro = imagenActivaIdx < imagenesProducto.length ? imagenActivaIdx : 0;
@@ -475,10 +533,10 @@ export const ProductCard = ({
       {tieneStockPorTalle ? (
         <p className="text-[10px] font-bold text-slate-600 text-center mb-1">
           {sinStock
-            ? 'Sin stock en ningún talle'
+            ? 'Sin stock en ninguna variante'
             : talleSinStock
-            ? `Talle ${talleSeleccionado}: Sin stock (${stockTotalTalles} total)`
-            : `Talle ${talleSeleccionado}: ${stockTalleActual} disp. (${stockTotalTalles} total)`}
+            ? `${talleSeleccionado}: Sin stock (${stockTotalTalles} total)`
+            : `${talleSeleccionado}: ${stockTalleActual} disp. (${stockTotalTalles} total)`}
         </p>
       ) : (
         tieneStockNumericoGlobal && (
@@ -547,32 +605,31 @@ export const ProductCard = ({
         </div>
       )}
 
-      {usaTalles && (
+      {usaVariantes && (
         <div className="my-2">
           <label className="block text-[10px] font-black uppercase text-slate-400 tracking-wider mb-1 text-center">
-            Seleccioná el talle:
+            Seleccioná variante / talle:
           </label>
           <div className="flex flex-wrap items-center justify-center gap-1">
-            {listaTalles.map((talle) => {
-              const agotadoEnTalle =
-                tieneStockPorTalle &&
-                Math.max(0, Number(product.stockPorTalle?.[talle] ?? 0) || 0) <= 0;
-              const seleccionado = talleSeleccionado === talle;
+            {listaTalles.map((variante) => {
+              const agotadoEnVariante =
+                tieneStockPorTalle && (obtenerStockVariante(product, variante) ?? 0) <= 0;
+              const seleccionado = talleSeleccionado === variante;
 
               return (
                 <button
-                  key={talle}
+                  key={variante}
                   type="button"
-                  onClick={() => setTalleSeleccionado(talle)}
-                  className={`px-2 py-1 rounded-xl text-[10px] font-black transition-all cursor-pointer ${
+                  onClick={() => setTalleSeleccionado(variante)}
+                  className={`px-2.5 py-1 rounded-xl text-[10px] font-black transition-all cursor-pointer ${
                     seleccionado
                       ? `${tema.talleActivo} shadow-xs`
-                      : agotadoEnTalle
+                      : agotadoEnVariante
                       ? 'bg-slate-100 text-slate-400 line-through border border-slate-200'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
                   }`}
                 >
-                  {talle}
+                  {variante}
                 </button>
               );
             })}
@@ -581,7 +638,7 @@ export const ProductCard = ({
       )}
 
       <div
-        className={`border-2 border-dashed rounded-2xl p-2 text-center my-2 ${
+        className={`border-2 border-dashed rounded-2xl p-2.5 text-center my-2 ${
           esRelampago ? 'bg-orange-50/80 border-orange-300' : tema.cajaPrecio
         }`}
       >
@@ -591,7 +648,7 @@ export const ProductCard = ({
           </span>
         )}
         <span
-          className={`text-base sm:text-xl md:text-2xl font-black tracking-tight leading-none block ${
+          className={`text-lg sm:text-2xl md:text-3xl font-black tracking-tight leading-none block ${
             esRelampago ? 'text-orange-700' : tema.textoAcento
           }`}
         >
@@ -622,7 +679,7 @@ export const ProductCard = ({
           <div className="flex items-center justify-between bg-slate-100 rounded-2xl p-1.5 border border-slate-200">
             <button
               type="button"
-              onClick={() => updateQuantity(cartItem.cartItemId || product.id, -1)}
+              onClick={() => updateQuantity(cartItem?.cartItemId || product.id, -1)}
               className="bg-slate-300 hover:bg-slate-400 text-slate-800 font-bold w-7 h-7 rounded-xl flex items-center justify-center shadow-xs cursor-pointer transition-colors"
             >
               -

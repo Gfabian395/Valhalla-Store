@@ -5,6 +5,15 @@ const CLAVE_CARRITO_LOCAL = 'valhalla_carrito';
 
 export const useCart = () => useContext(CartContext);
 
+const obtenerPrecioUnitario = (item) => {
+  const raw =
+    item?.precioOferta !== undefined && item?.precioOferta !== null
+      ? item.precioOferta
+      : item?.precio;
+  const num = Number(raw);
+  return Number.isFinite(num) && num >= 0 ? num : 0;
+};
+
 export const CartProvider = ({ children }) => {
   const [cart, setCart] = useState(() => {
     try {
@@ -24,21 +33,70 @@ export const CartProvider = ({ children }) => {
   }, [cart]);
 
   const addToCart = (product) => {
+    if (!product?.id) return;
+
     setCart((prevCart) => {
-      // Usamos cartItemId si el producto maneja talles, o el id tradicional
-      const itemId = product.cartItemId || product.id;
+      const varianteActiva = product.variante || product.talle || null;
+      const itemId =
+        product.cartItemId ||
+        (varianteActiva ? `${product.id}-${varianteActiva}` : product.id);
+
+      const precioUnitario = obtenerPrecioUnitario(product);
+      const stockMax =
+        product.stockMaximo !== undefined && product.stockMaximo !== null
+          ? Math.max(0, Number(product.stockMaximo) || 0)
+          : null;
+
       const existingItem = prevCart.find(
         (item) => (item.cartItemId || item.id) === itemId
       );
 
       if (existingItem) {
+        const limite =
+          stockMax !== null
+            ? stockMax
+            : existingItem.stockMaximo !== undefined && existingItem.stockMaximo !== null
+              ? Math.max(0, Number(existingItem.stockMaximo) || 0)
+              : null;
+
+        if (limite !== null && existingItem.quantity >= limite) {
+          return prevCart;
+        }
+
         return prevCart.map((item) =>
           (item.cartItemId || item.id) === itemId
-            ? { ...item, quantity: item.quantity + 1 }
+            ? {
+                ...item,
+                precio: precioUnitario,
+                precioOferta: precioUnitario,
+                categoriaId: product.categoriaId ?? item.categoriaId ?? null,
+                variante: varianteActiva ?? item.variante ?? null,
+                talle: varianteActiva ?? item.talle ?? null,
+                stockMaximo: limite,
+                quantity: item.quantity + 1
+              }
             : item
         );
       }
-      return [...prevCart, { ...product, quantity: 1 }];
+
+      if (stockMax !== null && stockMax <= 0) {
+        return prevCart;
+      }
+
+      return [
+        ...prevCart,
+        {
+          ...product,
+          cartItemId: itemId,
+          categoriaId: product.categoriaId ?? null,
+          variante: varianteActiva,
+          talle: varianteActiva,
+          precio: precioUnitario,
+          precioOferta: precioUnitario,
+          stockMaximo: stockMax,
+          quantity: 1
+        }
+      ];
     });
   };
 
@@ -53,11 +111,21 @@ export const CartProvider = ({ children }) => {
       prevCart
         .map((item) => {
           const itemId = item.cartItemId || item.id;
-          if (itemId === targetId) {
-            const newQty = item.quantity + delta;
-            return newQty > 0 ? { ...item, quantity: newQty } : null;
+          if (itemId !== targetId) return item;
+
+          const newQty = item.quantity + delta;
+          if (newQty <= 0) return null;
+
+          const limite =
+            item.stockMaximo !== undefined && item.stockMaximo !== null
+              ? Math.max(0, Number(item.stockMaximo) || 0)
+              : null;
+
+          if (delta > 0 && limite !== null && newQty > limite) {
+            return item;
           }
-          return item;
+
+          return { ...item, quantity: newQty };
         })
         .filter(Boolean)
     );
@@ -72,14 +140,11 @@ export const CartProvider = ({ children }) => {
     }
   };
 
-  const totalItems = cart.reduce((acc, item) => acc + item.quantity, 0);
+  const totalItems = cart.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
 
-  // Soporte seguro por si el producto usa 'precioOferta' o 'precio'
   const totalPrice = cart.reduce((acc, item) => {
-    const precioUnitario = Number(
-      item.precioOferta !== undefined ? item.precioOferta : item.precio || 0
-    );
-    return acc + precioUnitario * item.quantity;
+    const precioUnitario = obtenerPrecioUnitario(item);
+    return acc + precioUnitario * (Number(item.quantity) || 0);
   }, 0);
 
   return (

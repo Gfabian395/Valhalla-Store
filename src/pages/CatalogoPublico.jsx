@@ -24,10 +24,12 @@ const obtenerImagenesProducto = (product) => {
 
 const esProductoOutlet = (product) =>
   product.tipoPromo === 'outlet' ||
+  product.enOutlet === true ||
   String(product.etiqueta || '').trim().toLowerCase() === 'outlet';
 
 const esProductoRelampagoMarcado = (product) =>
   product.tipoPromo === 'relampago_contado' ||
+  product.enRelampago === true ||
   product.soloContado === true ||
   String(product.etiqueta || '').toLowerCase().includes('relampago') ||
   String(product.etiqueta || '').toLowerCase().includes('relámpago');
@@ -106,6 +108,7 @@ export const CatalogoPublico = () => {
 
       try {
         setLoading(true);
+        setErrorTienda(false);
         setBannerError(false);
         setFiltroCat('Todos');
         setBusqueda('');
@@ -113,24 +116,36 @@ export const CatalogoPublico = () => {
         const comercioDocRef = doc(db, 'comercios', storeId);
         const comercioSnap = await getDoc(comercioDocRef);
 
-        if (comercioSnap.exists()) {
-          setComercio({ id: comercioSnap.id, ...comercioSnap.data() });
-        } else {
+        if (!comercioSnap.exists()) {
           setErrorTienda(true);
           setLoading(false);
           return;
         }
 
-        const prodSnapshot = await getDocs(collection(db, 'comercios', storeId, 'productos'));
-        const listaProds = prodSnapshot.docs.map((item) => ({
-          id: item.id,
-          ...item.data()
-        }));
-        setProductos(listaProds);
+        setComercio({ id: comercioSnap.id, ...comercioSnap.data() });
 
         const catSnapshot = await getDocs(collection(db, 'comercios', storeId, 'categorias'));
-        const listaCats = catSnapshot.docs.map((item) => item.data().nombre).filter(Boolean);
-        setCategorias(['Todos', ...listaCats]);
+        const listaCatsDocs = catSnapshot.docs
+          .map((item) => ({ id: item.id, nombre: item.data().nombre }))
+          .filter((c) => Boolean(c.nombre));
+
+        setCategorias(['Todos', ...listaCatsDocs.map((c) => c.nombre)]);
+
+        const productosPorCategoria = await Promise.all(
+          listaCatsDocs.map(async (cat) => {
+            const prodSnap = await getDocs(
+              collection(db, 'comercios', storeId, 'categorias', cat.id, 'productos')
+            );
+            return prodSnap.docs.map((item) => ({
+              id: item.id,
+              categoriaId: cat.id,
+              categoria: item.data().categoria || cat.nombre,
+              ...item.data()
+            }));
+          })
+        );
+
+        setProductos(productosPorCategoria.flat());
       } catch (error) {
         console.error('Error al cargar la tienda pública:', error);
         setErrorTienda(true);
@@ -193,7 +208,7 @@ export const CatalogoPublico = () => {
 
   const urlBannerComercio = (comercio?.bannerUrl || comercio?.banner || '').trim();
   const bannerSrc = !bannerError && urlBannerComercio ? urlBannerComercio : BANNER_POR_DEFECTO;
-  const nombreTienda = comercio?.name || comercio?.nombre || 'Tienda Digital';
+  const nombreTienda = comercio?.name || comercio?.nombreComercio || comercio?.nombre || 'Tienda Digital';
 
   const imagenesCarruselActual = obtenerImagenesProducto(carruselProducto);
   const slidesCarrusel =
@@ -330,7 +345,7 @@ export const CatalogoPublico = () => {
           </div>
         </div>
 
-        {/* Sección Fuego: Oferta Relámpago (Solo de Contado) - Desaparece automáticamente al vencer el tiempo */}
+        {/* Sección Fuego: Oferta Relámpago */}
         {relampagoActivo && productosRelampago.length > 0 && (
           <section className="bg-orange-50/70 border-2 border-orange-300 rounded-3xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

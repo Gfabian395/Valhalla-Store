@@ -1,0 +1,746 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { Link } from 'react-router-dom';
+import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { auth, db } from '../services/firebase';
+import { LISTA_TEMAS_COMERCIO, obtenerTemaComercio } from '../utils/temasComercio';
+
+const MAX_CAMBIOS_ROL = 3;
+
+const leerComercioLocal = () => {
+  try {
+    return JSON.parse(localStorage.getItem('valhalla_comercio')) || {};
+  } catch {
+    return {};
+  }
+};
+
+const calcularDiasRestantes = (fechaVencimientoIso) => {
+  if (!fechaVencimientoIso) return 24;
+  const target = new Date(fechaVencimientoIso).getTime();
+  if (Number.isNaN(target)) return 24;
+  const diffMs = target - Date.now();
+  return Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+};
+
+const formatearFechaAR = (fechaIso) => {
+  if (!fechaIso) return 'Sin fecha registrada';
+  const fecha = new Date(fechaIso);
+  if (Number.isNaN(fecha.getTime())) return 'Sin fecha registrada';
+  return fecha.toLocaleDateString('es-AR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+};
+
+export default function Configuracion({ storeId: storeIdProp, colorTema: colorTemaProp }) {
+  const comercioInicial = leerComercioLocal();
+  const usuarioAuth = auth.currentUser;
+
+  const storeId =
+    storeIdProp ||
+    localStorage.getItem('valhalla_store_id') ||
+    usuarioAuth?.uid ||
+    '';
+
+  const [colorTema, setColorTema] = useState(
+    () => colorTemaProp || comercioInicial.colorTema || 'emerald'
+  );
+  const [guardando, setGuardando] = useState(false);
+  const [cargando, setCargando] = useState(true);
+  const [mensajeEstado, setMensajeEstado] = useState('');
+  const [errorEstado, setErrorEstado] = useState('');
+  const [copiadoRol, setCopiadoRol] = useState('');
+
+  // Datos bloqueados por Google Auth / Plataforma
+  const duenoNombreAuth =
+    comercioInicial.duenoNombre || usuarioAuth?.displayName || 'Titular Google Auth';
+  const duenoEmailAuth =
+    comercioInicial.duenoEmail || usuarioAuth?.email || '';
+  const [nombreComercioAuth, setNombreComercioAuth] = useState(
+    comercioInicial.name || comercioInicial.nombreComercio || 'Valhalla Store'
+  );
+
+  // Datos editables por el comercio
+  const [whatsappComercio, setWhatsappComercio] = useState(
+    comercioInicial.whatsapp || comercioInicial.phone || ''
+  );
+  const [direccionSucursal, setDireccionSucursal] = useState(
+    comercioInicial.direccionSucursal || ''
+  );
+
+  // Estado de suscripción controlado por Valhalla (solo lectura en el comercio)
+  const [suscripcionActiva, setSuscripcionActiva] = useState(
+    comercioInicial.suscripcionActiva !== false
+  );
+  const [fechaVencimiento, setFechaVencimiento] = useState(() => {
+    if (comercioInicial.fechaVencimiento) return comercioInicial.fechaVencimiento;
+    const en24Dias = new Date(Date.now() + 24 * 24 * 60 * 60 * 1000);
+    return en24Dias.toISOString();
+  });
+
+  // Reglas de catálogo, entrega y cobro (relámpago por defecto 01:00)
+  const [duracionRelampagoHHMM, setDuracionRelampagoHHMM] = useState(
+    comercioInicial.duracionRelampagoHHMM || '01:00'
+  );
+  const [habilitarRetiroSucursal, setHabilitarRetiroSucursal] = useState(
+    comercioInicial.habilitarRetiroSucursal !== false
+  );
+  const [habilitarEnvioWhatsapp, setHabilitarEnvioWhatsapp] = useState(
+    comercioInicial.habilitarEnvioWhatsapp !== false
+  );
+  const [aliasTransferencia, setAliasTransferencia] = useState(
+    comercioInicial.aliasTransferencia || ''
+  );
+
+  // 2 roles operativos aislados (por defecto el dueño; máximo 3 cambios por rol)
+  const emailBaseDueno = String(duenoEmailAuth || '').trim().toLowerCase();
+  const nombreBaseDueno = String(duenoNombreAuth || 'Dueño').trim();
+
+  const [emailArmadoOriginal, setEmailArmadoOriginal] = useState(
+    String(comercioInicial.roles?.armado?.email || emailBaseDueno).trim().toLowerCase()
+  );
+  const [cambiosArmadoUsados, setCambiosArmadoUsados] = useState(
+    Number(comercioInicial.roles?.armado?.cambiosRealizados || 0)
+  );
+  const [rolArmado, setRolArmado] = useState({
+    nombre: comercioInicial.roles?.armado?.nombre || nombreBaseDueno,
+    email: comercioInicial.roles?.armado?.email || emailBaseDueno,
+    activo: comercioInicial.roles?.armado?.activo !== false,
+    bloquearCaja: true,
+  });
+
+  const [emailSucursalOriginal, setEmailSucursalOriginal] = useState(
+    String(comercioInicial.roles?.sucursal?.email || emailBaseDueno).trim().toLowerCase()
+  );
+  const [cambiosSucursalUsados, setCambiosSucursalUsados] = useState(
+    Number(comercioInicial.roles?.sucursal?.cambiosRealizados || 0)
+  );
+  const [rolSucursal, setRolSucursal] = useState({
+    nombre: comercioInicial.roles?.sucursal?.nombre || nombreBaseDueno,
+    email: comercioInicial.roles?.sucursal?.email || emailBaseDueno,
+    activo: comercioInicial.roles?.sucursal?.activo !== false,
+    bloquearPedidos: true,
+  });
+
+  useEffect(() => {
+    if (colorTemaProp) {
+      setColorTema(colorTemaProp);
+    }
+  }, [colorTemaProp]);
+
+  useEffect(() => {
+    const cargarConfiguracion = async () => {
+      if (!storeId) {
+        setCargando(false);
+        return;
+      }
+
+      try {
+        setCargando(true);
+        const snap = await getDoc(doc(db, 'comercios', storeId));
+        if (snap.exists()) {
+          const data = snap.data();
+          setNombreComercioAuth(data.name || data.nombreComercio || nombreComercioAuth);
+          setWhatsappComercio(data.whatsapp || data.phone || '');
+          setDireccionSucursal(data.direccionSucursal || '');
+          if (data.colorTema && !colorTemaProp) {
+            setColorTema(data.colorTema);
+          }
+          if (typeof data.suscripcionActiva === 'boolean') {
+            setSuscripcionActiva(data.suscripcionActiva);
+          }
+          if (data.fechaVencimiento) {
+            setFechaVencimiento(data.fechaVencimiento);
+          }
+          if (data.duracionRelampagoHHMM) {
+            setDuracionRelampagoHHMM(data.duracionRelampagoHHMM);
+          }
+          if (typeof data.habilitarRetiroSucursal === 'boolean') {
+            setHabilitarRetiroSucursal(data.habilitarRetiroSucursal);
+          }
+          if (typeof data.habilitarEnvioWhatsapp === 'boolean') {
+            setHabilitarEnvioWhatsapp(data.habilitarEnvioWhatsapp);
+          }
+          if (data.aliasTransferencia) {
+            setAliasTransferencia(data.aliasTransferencia);
+          }
+
+          const duenoRefEmail = String(
+            data.duenoEmail || usuarioAuth?.email || emailBaseDueno
+          )
+            .trim()
+            .toLowerCase();
+          const duenoRefNombre = String(
+            data.duenoNombre || usuarioAuth?.displayName || nombreBaseDueno
+          ).trim();
+
+          if (data.roles?.armado) {
+            const mailArm = String(data.roles.armado.email || duenoRefEmail)
+              .trim()
+              .toLowerCase();
+            setRolArmado({
+              nombre: data.roles.armado.nombre || duenoRefNombre,
+              email: mailArm,
+              activo: data.roles.armado.activo !== false,
+              bloquearCaja: true,
+            });
+            setEmailArmadoOriginal(mailArm);
+            setCambiosArmadoUsados(Number(data.roles.armado.cambiosRealizados || 0));
+          } else {
+            setRolArmado((prev) => ({
+              ...prev,
+              nombre: prev.nombre || duenoRefNombre,
+              email: prev.email || duenoRefEmail,
+            }));
+            setEmailArmadoOriginal(duenoRefEmail);
+          }
+
+          if (data.roles?.sucursal) {
+            const mailSuc = String(data.roles.sucursal.email || duenoRefEmail)
+              .trim()
+              .toLowerCase();
+            setRolSucursal({
+              nombre: data.roles.sucursal.nombre || duenoRefNombre,
+              email: mailSuc,
+              activo: data.roles.sucursal.activo !== false,
+              bloquearPedidos: true,
+            });
+            setEmailSucursalOriginal(mailSuc);
+            setCambiosSucursalUsados(Number(data.roles.sucursal.cambiosRealizados || 0));
+          } else {
+            setRolSucursal((prev) => ({
+              ...prev,
+              nombre: prev.nombre || duenoRefNombre,
+              email: prev.email || duenoRefEmail,
+            }));
+            setEmailSucursalOriginal(duenoRefEmail);
+          }
+        }
+      } catch (error) {
+        console.error('Error al cargar configuración del comercio:', error);
+      } finally {
+        setCargando(false);
+      }
+    };
+
+    cargarConfiguracion();
+  }, [storeId]);
+
+  const tema = obtenerTemaComercio(colorTema);
+  const diasRestantes = useMemo(
+    () => calcularDiasRestantes(fechaVencimiento),
+    [fechaVencimiento]
+  );
+
+  const cambiosArmadoRestantes = Math.max(0, MAX_CAMBIOS_ROL - cambiosArmadoUsados);
+  const cambiosSucursalRestantes = Math.max(0, MAX_CAMBIOS_ROL - cambiosSucursalUsados);
+
+  const origen = typeof window !== 'undefined' ? window.location.origin : '';
+  const urlArmado = storeId ? `${origen}/store/${storeId}/armado` : `${origen}/armado`;
+  const urlSucursal = storeId ? `${origen}/store/${storeId}/sucursal` : `${origen}/sucursal`;
+
+  const copiarEnlaceRol = async (clave, url) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiadoRol(clave);
+      setTimeout(() => setCopiadoRol(''), 2000);
+    } catch (error) {
+      console.error('No se pudo copiar el enlace:', error);
+    }
+  };
+
+  const handleSeleccionarTema = (nuevoTemaId) => {
+    setColorTema(nuevoTemaId);
+    const actual = leerComercioLocal();
+    localStorage.setItem(
+      'valhalla_comercio',
+      JSON.stringify({ ...actual, colorTema: nuevoTemaId })
+    );
+    window.dispatchEvent(
+      new CustomEvent('valhalla:tema-cambiado', { detail: { colorTema: nuevoTemaId } })
+    );
+  };
+
+  const handleGuardarConfiguracion = async (e) => {
+    e.preventDefault();
+    setGuardando(true);
+    setMensajeEstado('');
+    setErrorEstado('');
+
+    const nuevoEmailArmado = String(rolArmado.email || '').trim().toLowerCase();
+    const nuevoEmailSucursal = String(rolSucursal.email || '').trim().toLowerCase();
+
+    const cambioArmadoSolicitado = nuevoEmailArmado !== emailArmadoOriginal;
+    const cambioSucursalSolicitado = nuevoEmailSucursal !== emailSucursalOriginal;
+
+    if (cambioArmadoSolicitado && cambiosArmadoUsados >= MAX_CAMBIOS_ROL) {
+      setGuardando(false);
+      setErrorEstado(
+        'Alcanzaste el límite de 3 cambios para el encargado de Pedidos / Armado. Contactá a soporte de Valhalla para un 4to cambio.'
+      );
+      return;
+    }
+
+    if (cambioSucursalSolicitado && cambiosSucursalUsados >= MAX_CAMBIOS_ROL) {
+      setGuardando(false);
+      setErrorEstado(
+        'Alcanzaste el límite de 3 cambios para el encargado de Sucursal / Caja. Contactá a soporte de Valhalla para un 4to cambio.'
+      );
+      return;
+    }
+
+    const totalCambiosArmado = cambiosArmadoUsados + (cambioArmadoSolicitado ? 1 : 0);
+    const totalCambiosSucursal = cambiosSucursalUsados + (cambioSucursalSolicitado ? 1 : 0);
+
+    // Solo campos editables por el comercio (no se sobreescriben nombre/titular/email ni alta/baja)
+    const payload = {
+      whatsapp: whatsappComercio.trim(),
+      phone: whatsappComercio.trim(),
+      direccionSucursal: direccionSucursal.trim(),
+      colorTema,
+      duracionRelampagoHHMM: duracionRelampagoHHMM.trim() || '01:00',
+      habilitarRetiroSucursal,
+      habilitarEnvioWhatsapp,
+      aliasTransferencia: aliasTransferencia.trim(),
+      roles: {
+        armado: {
+          nombre: rolArmado.nombre.trim() || nombreBaseDueno,
+          email: nuevoEmailArmado || emailBaseDueno,
+          activo: Boolean(rolArmado.activo),
+          acceso: 'solo_pedidos_armado',
+          bloquearCaja: true,
+          cambiosRealizados: totalCambiosArmado,
+          limiteCambios: MAX_CAMBIOS_ROL,
+        },
+        sucursal: {
+          nombre: rolSucursal.nombre.trim() || nombreBaseDueno,
+          email: nuevoEmailSucursal || emailBaseDueno,
+          activo: Boolean(rolSucursal.activo),
+          acceso: 'solo_sucursal_entrega_ciega',
+          bloquearPedidos: true,
+          cambiosRealizados: totalCambiosSucursal,
+          limiteCambios: MAX_CAMBIOS_ROL,
+        },
+      },
+      actualizadoEn: serverTimestamp(),
+    };
+
+    try {
+      const actual = leerComercioLocal();
+      localStorage.setItem(
+        'valhalla_comercio',
+        JSON.stringify({ ...actual, ...payload, actualizadoEn: undefined })
+      );
+      window.dispatchEvent(
+        new CustomEvent('valhalla:comercio-actualizado', { detail: { colorTema } })
+      );
+      window.dispatchEvent(
+        new CustomEvent('valhalla:tema-cambiado', { detail: { colorTema } })
+      );
+
+      if (storeId) {
+        await updateDoc(doc(db, 'comercios', storeId), payload);
+      }
+
+      setEmailArmadoOriginal(nuevoEmailArmado || emailBaseDueno);
+      setEmailSucursalOriginal(nuevoEmailSucursal || emailBaseDueno);
+      setCambiosArmadoUsados(totalCambiosArmado);
+      setCambiosSucursalUsados(totalCambiosSucursal);
+      setMensajeEstado('Configuración guardada y sincronizada correctamente.');
+    } catch (error) {
+      console.error('Error al guardar configuración:', error);
+      setErrorEstado(
+        'Se guardó en el navegador, pero hubo un error al sincronizar con Firebase.'
+      );
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  return (
+    <div className="max-w-6xl mx-auto px-3 sm:px-4 py-5 sm:py-7 space-y-6 text-slate-900">
+      {/* Encabezado */}
+      <div
+        className={`bg-white border-2 ${tema.bordeDestacado} rounded-3xl p-5 sm:p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4`}
+      >
+        <div>
+          <span
+            className={`inline-block text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full border mb-2 ${tema.badgeSuave}`}
+          >
+            Configuración General · Multi-Sucursal Valhalla
+          </span>
+          <h1 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900">
+            Ajustes de {nombreComercioAuth}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            Alta y baja administradas por Valhalla. Identidad vinculada a Google Auth.
+          </p>
+        </div>
+
+        <Link
+          to="/"
+          className="px-4 py-2.5 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-black uppercase tracking-wider text-slate-700 transition self-start md:self-auto"
+        >
+          ← Volver al Panel
+        </Link>
+      </div>
+
+      {errorEstado && (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs sm:text-sm font-bold text-rose-800">
+          {errorEstado}
+        </div>
+      )}
+
+      {mensajeEstado && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-bold text-emerald-800">
+          {mensajeEstado}
+        </div>
+      )}
+
+      {cargando ? (
+        <div className="bg-white border border-slate-200 rounded-3xl p-10 text-center text-xs font-bold text-slate-500">
+          Cargando configuración del comercio...
+        </div>
+      ) : (
+        <form onSubmit={handleGuardarConfiguracion} className="space-y-6">
+          {/* Ventana de Suscripción y Días Restantes (controlada por Valhalla) */}
+          <section className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-black text-slate-900">
+                  Suscripción y Estado del Mes
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Plan mensual $50.000 ARS (débito automático) · Activación + 1er mes $100.000 ARS.
+                </p>
+              </div>
+
+              <span
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-black border ${
+                  suscripcionActiva && diasRestantes > 0
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    suscripcionActiva && diasRestantes > 0 ? 'bg-emerald-500' : 'bg-rose-500'
+                  }`}
+                />
+                {suscripcionActiva && diasRestantes > 0 ? 'Mes pago · Habilitado' : 'Vencido / Pausado'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Días restantes
+                </div>
+                <div className="text-2xl font-black text-slate-900 mt-1">
+                  {diasRestantes} {diasRestantes === 1 ? 'día' : 'días'}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Próximo vencimiento
+                </div>
+                <div className="text-base font-black text-slate-900 mt-2">
+                  {formatearFechaAR(fechaVencimiento)}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 flex flex-col justify-between">
+                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Alta / Baja de comercio
+                </div>
+                <p className="text-xs font-bold text-slate-700 mt-2">
+                  Gestionado exclusivamente por el dueño de Valhalla.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Datos del Dueño y Comercio (bloqueados por Google Auth salvo dirección y WhatsApp) */}
+          <section className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-black text-slate-900">
+                Datos del Titular (Google Auth)
+              </h2>
+              <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                Nombre, titular y email bloqueados
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-bold text-slate-600">
+              <div>
+                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
+                  Nombre del titular (Google Auth)
+                </label>
+                <input
+                  type="text"
+                  readOnly
+                  value={duenoNombreAuth}
+                  className="w-full bg-slate-100 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-600 font-normal cursor-not-allowed outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
+                  Email de acceso / facturación (Google Auth)
+                </label>
+                <input
+                  type="email"
+                  readOnly
+                  value={duenoEmailAuth}
+                  className="w-full bg-slate-100 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-600 font-normal cursor-not-allowed outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
+                  Nombre del comercio (vinculado a cuenta)
+                </label>
+                <input
+                  type="text"
+                  readOnly
+                  value={nombreComercioAuth}
+                  className="w-full bg-slate-100 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-600 font-normal cursor-not-allowed outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
+                  WhatsApp receptor de pedidos
+                </label>
+                <input
+                  type="tel"
+                  value={whatsappComercio}
+                  onChange={(e) => setWhatsappComercio(e.target.value)}
+                  placeholder="Ej: 5491123456789"
+                  className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 font-normal outline-none focus:bg-white focus:ring-2 ${tema.inputFoco}`}
+                />
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
+                  Dirección del local / sucursal de retiro (editable)
+                </label>
+                <input
+                  type="text"
+                  value={direccionSucursal}
+                  onChange={(e) => setDireccionSucursal(e.target.value)}
+                  placeholder="Ej: Av. Calchaquí 1234, Bernal Oeste"
+                  className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 font-normal outline-none focus:bg-white focus:ring-2 ${tema.inputFoco}`}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* 2 Usuarios / Roles Operativos Aislados (máximo 3 cambios por rol) */}
+          <section className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
+            <div>
+              <h2 className="text-base font-black text-slate-900">
+                Roles Operativos Aislados (Hasta 3 cambios por rol)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Por defecto ambos roles son el dueño. Pedidos/Armado no accede a caja; Sucursal/Caja entrega con código y PIN y no ve los productos. Al 4to cambio se requiere soporte.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Rol 1: Pedidos / Armado */}
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black uppercase tracking-wider text-slate-900">
+                    1 · Encargado de Pedidos (Armado)
+                  </span>
+                  <span className="text-[10px] font-black px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                    {cambiosArmadoRestantes} cambios restantes
+                  </span>
+                </div>
+
+                <input
+                  type="text"
+                  value={rolArmado.nombre}
+                  onChange={(e) => setRolArmado({ ...rolArmado, nombre: e.target.value })}
+                  placeholder="Nombre del encargado"
+                  className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-800 outline-none"
+                />
+                <input
+                  type="email"
+                  value={rolArmado.email}
+                  disabled={cambiosArmadoUsados >= MAX_CAMBIOS_ROL}
+                  onChange={(e) => setRolArmado({ ...rolArmado, email: e.target.value })}
+                  placeholder="email.armado@comercio.com"
+                  className="w-full bg-white disabled:bg-slate-100 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-800 outline-none"
+                />
+
+                <div className="flex items-center justify-between pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rolArmado.activo}
+                      onChange={(e) => setRolArmado({ ...rolArmado, activo: e.target.checked })}
+                      className="w-4 h-4 rounded cursor-pointer"
+                    />
+                    Rol activo
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => copiarEnlaceRol('armado', urlArmado)}
+                    className="text-[11px] font-black text-slate-700 hover:text-slate-950 bg-white border border-slate-200 px-3 py-1.5 rounded-xl cursor-pointer"
+                  >
+                    {copiadoRol === 'armado' ? 'Copiado ✓' : 'Copiar link Armado'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Rol 2: Sucursal / Entrega Ciega */}
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black uppercase tracking-wider text-slate-900">
+                    2 · Encargado de Sucursal (Caja / Retiro)
+                  </span>
+                  <span className="text-[10px] font-black px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-800">
+                    {cambiosSucursalRestantes} cambios restantes
+                  </span>
+                </div>
+
+                <input
+                  type="text"
+                  value={rolSucursal.nombre}
+                  onChange={(e) => setRolSucursal({ ...rolSucursal, nombre: e.target.value })}
+                  placeholder="Nombre del cajero / mostrador"
+                  className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-800 outline-none"
+                />
+                <input
+                  type="email"
+                  value={rolSucursal.email}
+                  disabled={cambiosSucursalUsados >= MAX_CAMBIOS_ROL}
+                  onChange={(e) => setRolSucursal({ ...rolSucursal, email: e.target.value })}
+                  placeholder="email.sucursal@comercio.com"
+                  className="w-full bg-white disabled:bg-slate-100 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-800 outline-none"
+                />
+
+                <div className="flex items-center justify-between pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rolSucursal.activo}
+                      onChange={(e) =>
+                        setRolSucursal({ ...rolSucursal, activo: e.target.checked })
+                      }
+                      className="w-4 h-4 rounded cursor-pointer"
+                    />
+                    Rol activo
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => copiarEnlaceRol('sucursal', urlSucursal)}
+                    className="text-[11px] font-black text-slate-700 hover:text-slate-950 bg-white border border-slate-200 px-3 py-1.5 rounded-xl cursor-pointer"
+                  >
+                    {copiadoRol === 'sucursal' ? 'Copiado ✓' : 'Copiar link Sucursal'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Tema Visual, Ofertas Relámpago y Cobros */}
+          <section className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-xs space-y-5">
+            <h2 className="text-base font-black text-slate-900">
+              Identidad Visual, Ofertas y Cobros
+            </h2>
+
+            <div className="space-y-2">
+              <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+                Color de tema de la tienda
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {LISTA_TEMAS_COMERCIO.map((opcion) => {
+                  const activa = tema.id === opcion.id;
+                  return (
+                    <button
+                      key={opcion.id}
+                      type="button"
+                      onClick={() => handleSeleccionarTema(opcion.id)}
+                      className={`inline-flex items-center gap-2 px-3 py-2 rounded-2xl text-xs font-black border transition cursor-pointer ${
+                        activa
+                          ? `bg-slate-900 text-white border-slate-900 ring-2 ${opcion.anilloActivo}`
+                          : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      <span className={`w-3 h-3 rounded-full ${opcion.swatchClass}`} />
+                      <span>{opcion.nombre}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-bold text-slate-600">
+              <div>
+                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
+                  Duración por defecto Oferta Relámpago (HH:MM)
+                </label>
+                <input
+                  type="text"
+                  value={duracionRelampagoHHMM}
+                  onChange={(e) => setDuracionRelampagoHHMM(e.target.value)}
+                  placeholder="01:00"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm font-mono text-slate-800 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block uppercase tracking-wider mb-1.5 text-[10px] text-slate-500">
+                  Alias / CBU para transferencias
+                </label>
+                <input
+                  type="text"
+                  value={aliasTransferencia}
+                  onChange={(e) => setAliasTransferencia(e.target.value)}
+                  placeholder="Ej: valhalla.comercio.mp"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 font-normal outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-5 pt-1 text-xs font-bold text-slate-700">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={habilitarRetiroSucursal}
+                  onChange={(e) => setHabilitarRetiroSucursal(e.target.checked)}
+                  className="w-4 h-4 rounded cursor-pointer"
+                />
+                Habilitar retiro en sucursal (caja sellada + PIN)
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={habilitarEnvioWhatsapp}
+                  onChange={(e) => setHabilitarEnvioWhatsapp(e.target.checked)}
+                  className="w-4 h-4 rounded cursor-pointer"
+                />
+                Habilitar envío a domicilio por WhatsApp
+              </label>
+            </div>
+          </section>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={guardando}
+              className={`px-6 py-3.5 rounded-2xl text-xs sm:text-sm font-black uppercase tracking-wider shadow-lg transition active:scale-95 cursor-pointer disabled:opacity-60 ${tema.botonPrimario}`}
+            >
+              {guardando ? 'Guardando configuración...' : 'Guardar Configuración'}
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
