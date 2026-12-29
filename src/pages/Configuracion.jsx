@@ -6,6 +6,9 @@ import { LISTA_TEMAS_COMERCIO, obtenerTemaComercio } from '../utils/temasComerci
 import { ImportarExcelModal } from '../components/modals/ImportarExcelModal';
 
 const MAX_CAMBIOS_ROL = 3;
+const TAMANO_LOGO_CUADRADO = 512;
+const CALIDAD_LOGO_JPEG = 0.82;
+const LIMITE_BYTES_LOGO_FIRESTORE = 650000;
 
 const leerComercioLocal = () => {
   try {
@@ -14,6 +17,52 @@ const leerComercioLocal = () => {
     return {};
   }
 };
+
+const estimarBytesUtf8 = (valor) => {
+  try {
+    return new TextEncoder().encode(String(valor || '')).length;
+  } catch {
+    return String(valor || '').length;
+  }
+};
+
+const procesarLogoCuadradoEnNavegador = (
+  file,
+  tamano = TAMANO_LOGO_CUADRADO,
+  calidad = CALIDAD_LOGO_JPEG
+) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer el archivo del logo.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('No se pudo decodificar la imagen del logo.'));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = tamano;
+        canvas.height = tamano;
+
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result || ''));
+          return;
+        }
+
+        // Fondo blanco limpio para logos con transparencia en el Navbar
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, tamano, tamano);
+
+        const ladoMenor = Math.min(img.width, img.height);
+        const sx = Math.max(0, Math.floor((img.width - ladoMenor) / 2));
+        const sy = Math.max(0, Math.floor((img.height - ladoMenor) / 2));
+
+        ctx.drawImage(img, sx, sy, ladoMenor, ladoMenor, 0, 0, tamano, tamano);
+        resolve(canvas.toDataURL('image/jpeg', calidad));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
 
 const calcularDiasRestantes = (fechaVencimientoIso) => {
   if (!fechaVencimientoIso) return 24;
@@ -46,6 +95,9 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
 
   const [colorTema, setColorTema] = useState(
     () => colorTemaProp || comercioInicial.colorTema || 'emerald'
+  );
+  const [logoComercio, setLogoComercio] = useState(
+    () => comercioInicial.logoUrl || comercioInicial.logo || ''
   );
   const [guardando, setGuardando] = useState(false);
   const [cargando, setCargando] = useState(true);
@@ -150,6 +202,9 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
           );
           setWhatsappComercio(data.whatsapp || data.phone || '');
           setDireccionSucursal(data.direccionSucursal || '');
+          if (data.logoUrl || data.logo) {
+            setLogoComercio(data.logoUrl || data.logo || '');
+          }
           if (data.colorTema && !colorTemaProp) {
             setColorTema(data.colorTema);
           }
@@ -280,6 +335,33 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
     );
   };
 
+  const handleLogoArchivoChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setErrorEstado('');
+    setMensajeEstado('');
+
+    try {
+      const logoCuadrado = await procesarLogoCuadradoEnNavegador(file);
+      if (estimarBytesUtf8(logoCuadrado) > LIMITE_BYTES_LOGO_FIRESTORE) {
+        setErrorEstado(
+          'El logo procesado supera el límite seguro para Firestore. Probá con una imagen más liviana.'
+        );
+        return;
+      }
+      setLogoComercio(logoCuadrado);
+      setMensajeEstado(
+        'Logo cuadrado listo (recortado a 512x512). Recordá guardar configuración para publicarlo.'
+      );
+    } catch (error) {
+      console.error('Error al procesar logo cuadrado:', error);
+      setErrorEstado('No se pudo procesar la imagen del logo.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   const handleGuardarConfiguracion = async (e) => {
     e.preventDefault();
     setGuardando(true);
@@ -311,6 +393,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
     const totalCambiosArmado = cambiosArmadoUsados + (cambioArmadoSolicitado ? 1 : 0);
     const totalCambiosSucursal = cambiosSucursalUsados + (cambioSucursalSolicitado ? 1 : 0);
     const aliasLimpio = aliasTransferencia.trim();
+    const logoLimpio = String(logoComercio || '').trim();
 
     // Solo campos editables por el comercio (no se sobreescriben nombre/titular/email ni alta/baja)
     const payload = {
@@ -318,6 +401,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
       phone: whatsappComercio.trim(),
       direccionSucursal: direccionSucursal.trim(),
       colorTema,
+      logoUrl: logoLimpio,
       duracionRelampagoHHMM: duracionRelampagoHHMM.trim() || '01:00',
       habilitarRetiroSucursal,
       habilitarEnvioWhatsapp,
@@ -354,7 +438,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
       );
       window.dispatchEvent(
         new CustomEvent('valhalla:comercio-actualizado', {
-          detail: { colorTema, aliasTransferencia: aliasLimpio },
+          detail: { colorTema, aliasTransferencia: aliasLimpio, logoUrl: logoLimpio },
         })
       );
       window.dispatchEvent(
@@ -670,7 +754,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
             </div>
           </section>
 
-          {/* Tema Visual, Ofertas Relámpago, Cobros e Importación Excel */}
+          {/* Tema Visual, Logo Cuadrado, Ofertas Relámpago, Cobros e Importación Excel */}
           <section className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-xs space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <h2 className="text-base font-black text-slate-900">
@@ -684,6 +768,52 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
               >
                 📊 Importar / Actualizar Precios (Excel)
               </button>
+            </div>
+
+            {/* Logo cuadrado del comercio */}
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4">
+                <div className="w-20 h-20 aspect-square rounded-2xl border-2 border-slate-200 bg-white overflow-hidden flex items-center justify-center shrink-0 shadow-xs">
+                  <img
+                    src={logoComercio || '/StoreGladius.png'}
+                    alt={`Logo de ${nombreComercioAuth}`}
+                    className="w-full h-full object-cover"
+                    onError={(e) => {
+                      e.currentTarget.src = '/StoreGladius.png';
+                    }}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="text-xs font-black text-slate-900">
+                    Logo cuadrado del comercio (1:1)
+                  </div>
+                  <p className="text-[11px] text-slate-500 max-w-md">
+                    Se recorta y centra automáticamente en formato cuadrado (512×512 px) para verse nítido en el encabezado y folleto QR.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <label className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-black text-slate-700 cursor-pointer">
+                  Subir logo 1:1
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleLogoArchivoChange}
+                    className="hidden"
+                  />
+                </label>
+
+                {logoComercio && (
+                  <button
+                    type="button"
+                    onClick={() => setLogoComercio('')}
+                    className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 cursor-pointer"
+                  >
+                    Usar Gladiador
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="space-y-2">
