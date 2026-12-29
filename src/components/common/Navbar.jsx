@@ -1,5 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link, NavLink } from 'react-router-dom';
+import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { auth, db } from '../../services/firebase';
 import { useCart } from '../../context/CartContext';
 import { obtenerTemaComercio } from '../../utils/temasComercio';
 
@@ -26,7 +28,7 @@ const leerModoOscuroGuardado = () => {
   }
 };
 
-const aplicarModoOscuroEnDom = (esOscuro) => {
+const aplicarModoOscuroEnDom = (esOscuro, emitirEvento = true) => {
   const activo = Boolean(esOscuro);
   const root = document.documentElement;
   root.classList.toggle('dark', activo);
@@ -43,11 +45,13 @@ const aplicarModoOscuroEnDom = (esOscuro) => {
     // Ignorar errores de almacenamiento
   }
 
-  window.dispatchEvent(
-    new CustomEvent('valhalla:modo-oscuro-cambiado', {
-      detail: { modoOscuro: activo }
-    })
-  );
+  if (emitirEvento) {
+    window.dispatchEvent(
+      new CustomEvent('valhalla:modo-oscuro-cambiado', {
+        detail: { modoOscuro: activo }
+      })
+    );
+  }
 };
 
 export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
@@ -57,9 +61,10 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
   const [comercioSync, setComercioSync] = useState(() => leerComercioGuardado());
   const [modoOscuro, setModoOscuro] = useState(() => leerModoOscuroGuardado());
   const [errorLogo, setErrorLogo] = useState(false);
+  const sincronizandoDesdeFueraRef = useRef(false);
 
   useEffect(() => {
-    aplicarModoOscuroEnDom(modoOscuro);
+    aplicarModoOscuroEnDom(modoOscuro, false);
   }, []);
 
   useEffect(() => {
@@ -72,16 +77,26 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
       }
       setErrorLogo(false);
       if (typeof evento?.detail?.modoOscuro === 'boolean') {
+        sincronizandoDesdeFueraRef.current = true;
         setModoOscuro(evento.detail.modoOscuro);
+        aplicarModoOscuroEnDom(evento.detail.modoOscuro, false);
+        setTimeout(() => {
+          sincronizandoDesdeFueraRef.current = false;
+        }, 0);
       }
     };
 
     const sincronizarModo = (evento) => {
-      if (typeof evento?.detail?.modoOscuro === 'boolean') {
-        setModoOscuro(evento.detail.modoOscuro);
-      } else {
-        setModoOscuro(leerModoOscuroGuardado());
-      }
+      const siguiente =
+        typeof evento?.detail?.modoOscuro === 'boolean'
+          ? evento.detail.modoOscuro
+          : leerModoOscuroGuardado();
+      sincronizandoDesdeFueraRef.current = true;
+      setModoOscuro(siguiente);
+      aplicarModoOscuroEnDom(siguiente, false);
+      setTimeout(() => {
+        sincronizandoDesdeFueraRef.current = false;
+      }, 0);
     };
 
     window.addEventListener('valhalla:tema-cambiado', sincronizarComercio);
@@ -96,17 +111,30 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
     };
   }, []);
 
-  const handleToggleModoOscuro = () => {
-    const siguiente = !modoOscuro;
-    setModoOscuro(siguiente);
-    aplicarModoOscuroEnDom(siguiente);
-  };
-
   // SAAS MULTI-TENANT: ID único del comercio desde localStorage
   const storeId =
     localStorage.getItem('valhalla_store_id') ||
     localStorage.getItem('valhallastore_id') ||
     '';
+
+  const handleToggleModoOscuro = async () => {
+    if (sincronizandoDesdeFueraRef.current) return;
+    const siguiente = !modoOscuro;
+    setModoOscuro(siguiente);
+    aplicarModoOscuroEnDom(siguiente, true);
+
+    const comercioIdDestino = storeId || auth.currentUser?.uid || '';
+    if (vistaAdmin && comercioIdDestino && auth.currentUser) {
+      try {
+        await updateDoc(doc(db, 'comercios', comercioIdDestino), {
+          modoOscuro: siguiente,
+          actualizadoEn: serverTimestamp()
+        });
+      } catch (error) {
+        console.error('No se pudo sincronizar modoOscuro en Firestore:', error);
+      }
+    }
+  };
 
   const nombreComercio =
     comercioSync.name || comercioSync.nombreComercio || 'Tienda';

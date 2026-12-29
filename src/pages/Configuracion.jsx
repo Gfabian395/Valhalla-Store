@@ -9,12 +9,29 @@ const MAX_CAMBIOS_ROL = 3;
 const TAMANO_LOGO_CUADRADO = 512;
 const CALIDAD_LOGO_JPEG = 0.82;
 const LIMITE_BYTES_LOGO_FIRESTORE = 650000;
+const CLAVE_MODO_OSCURO = 'valhalla_modo_oscuro';
 
 const leerComercioLocal = () => {
   try {
     return JSON.parse(localStorage.getItem('valhalla_comercio')) || {};
   } catch {
     return {};
+  }
+};
+
+const leerModoOscuroLocal = () => {
+  try {
+    const directo = localStorage.getItem(CLAVE_MODO_OSCURO);
+    if (directo === 'dark' || directo === 'light') {
+      return directo === 'dark';
+    }
+    const comercio = leerComercioLocal();
+    if (typeof comercio.modoOscuro === 'boolean') {
+      return comercio.modoOscuro;
+    }
+    return document.documentElement.classList.contains('dark');
+  } catch {
+    return false;
   }
 };
 
@@ -99,6 +116,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
   const [logoComercio, setLogoComercio] = useState(
     () => comercioInicial.logoUrl || comercioInicial.logo || ''
   );
+  const [modoOscuroComercio, setModoOscuroComercio] = useState(() => leerModoOscuroLocal());
   const [guardando, setGuardando] = useState(false);
   const [cargando, setCargando] = useState(true);
   const [mensajeEstado, setMensajeEstado] = useState('');
@@ -186,6 +204,23 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
   }, [colorTemaProp]);
 
   useEffect(() => {
+    const sincronizarModo = (evento) => {
+      if (typeof evento?.detail?.modoOscuro === 'boolean') {
+        setModoOscuroComercio(evento.detail.modoOscuro);
+      } else {
+        setModoOscuroComercio(leerModoOscuroLocal());
+      }
+    };
+
+    window.addEventListener('valhalla:modo-oscuro-cambiado', sincronizarModo);
+    window.addEventListener('storage', sincronizarModo);
+    return () => {
+      window.removeEventListener('valhalla:modo-oscuro-cambiado', sincronizarModo);
+      window.removeEventListener('storage', sincronizarModo);
+    };
+  }, []);
+
+  useEffect(() => {
     const cargarConfiguracion = async () => {
       if (!storeId) {
         setCargando(false);
@@ -204,6 +239,9 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
           setDireccionSucursal(data.direccionSucursal || '');
           if (data.logoUrl || data.logo) {
             setLogoComercio(data.logoUrl || data.logo || '');
+          }
+          if (typeof data.modoOscuro === 'boolean') {
+            setModoOscuroComercio(data.modoOscuro);
           }
           if (data.colorTema && !colorTemaProp) {
             setColorTema(data.colorTema);
@@ -335,6 +373,26 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
     );
   };
 
+  const handleToggleModoOscuroComercio = (checked) => {
+    const activo = Boolean(checked);
+    setModoOscuroComercio(activo);
+    document.documentElement.classList.toggle('dark', activo);
+    document.documentElement.dataset.themeMode = activo ? 'dark' : 'light';
+    try {
+      localStorage.setItem(CLAVE_MODO_OSCURO, activo ? 'dark' : 'light');
+      const actual = leerComercioLocal();
+      localStorage.setItem(
+        'valhalla_comercio',
+        JSON.stringify({ ...actual, modoOscuro: activo })
+      );
+    } catch {
+      // Ignorar errores de almacenamiento
+    }
+    window.dispatchEvent(
+      new CustomEvent('valhalla:modo-oscuro-cambiado', { detail: { modoOscuro: activo } })
+    );
+  };
+
   const handleLogoArchivoChange = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -394,6 +452,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
     const totalCambiosSucursal = cambiosSucursalUsados + (cambioSucursalSolicitado ? 1 : 0);
     const aliasLimpio = aliasTransferencia.trim();
     const logoLimpio = String(logoComercio || '').trim();
+    const modoOscuroActual = Boolean(modoOscuroComercio);
 
     // Solo campos editables por el comercio (no se sobreescriben nombre/titular/email ni alta/baja)
     const payload = {
@@ -402,6 +461,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
       direccionSucursal: direccionSucursal.trim(),
       colorTema,
       logoUrl: logoLimpio,
+      modoOscuro: modoOscuroActual,
       duracionRelampagoHHMM: duracionRelampagoHHMM.trim() || '01:00',
       habilitarRetiroSucursal,
       habilitarEnvioWhatsapp,
@@ -436,13 +496,25 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
         'valhalla_comercio',
         JSON.stringify({ ...actual, ...payloadLocal })
       );
+      localStorage.setItem(CLAVE_MODO_OSCURO, modoOscuroActual ? 'dark' : 'light');
+
       window.dispatchEvent(
         new CustomEvent('valhalla:comercio-actualizado', {
-          detail: { colorTema, aliasTransferencia: aliasLimpio, logoUrl: logoLimpio },
+          detail: {
+            colorTema,
+            aliasTransferencia: aliasLimpio,
+            logoUrl: logoLimpio,
+            modoOscuro: modoOscuroActual,
+          },
         })
       );
       window.dispatchEvent(
         new CustomEvent('valhalla:tema-cambiado', { detail: { colorTema } })
+      );
+      window.dispatchEvent(
+        new CustomEvent('valhalla:modo-oscuro-cambiado', {
+          detail: { modoOscuro: modoOscuroActual },
+        })
       );
 
       if (storeId) {
@@ -788,7 +860,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
                     Logo cuadrado del comercio (1:1)
                   </div>
                   <p className="text-[11px] text-slate-500 max-w-md">
-                    Se recorta y centra automáticamente en formato cuadrado (512×512 px) para verse nítido en el encabezado y folleto QR.
+                    Se recorta y centra automáticamente en formato cuadrado (512×512 px) para verse nítido en el encabezado, catálogo público y folleto QR.
                   </p>
                 </div>
               </div>
@@ -840,6 +912,26 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
                   );
                 })}
               </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-xs font-black text-slate-900">
+                  Tema oscuro para el catálogo público
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Se guarda en Firebase para que tus clientes vean el catálogo en modo oscuro.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-black text-slate-800 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={modoOscuroComercio}
+                  onChange={(e) => handleToggleModoOscuroComercio(e.target.checked)}
+                  className="w-4 h-4 rounded cursor-pointer"
+                />
+                <span>{modoOscuroComercio ? 'Activado' : 'Desactivado'}</span>
+              </label>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-bold text-slate-600">
@@ -910,10 +1002,10 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
         storeId={storeId}
         colorTema={colorTema}
         tema={tema}
-        onImportacionCompletada={({ actualizadosCount, creadosCount }) => {
+        onImportacionCompletada={({ actualizadosCount, creadosCount, categoriasCreadasCount = 0 }) => {
           setErrorEstado('');
           setMensajeEstado(
-            `Lista importada: ${actualizadosCount} precios actualizados y ${creadosCount} productos nuevos.`
+            `Lista importada: ${categoriasCreadasCount} categorías nuevas, ${actualizadosCount} precios actualizados y ${creadosCount} productos nuevos.`
           );
         }}
       />

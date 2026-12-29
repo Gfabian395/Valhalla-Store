@@ -10,7 +10,33 @@ import { useCart } from '../context/CartContext';
 import { obtenerTemaComercio } from '../utils/temasComercio';
 
 const BANNER_POR_DEFECTO = '/StoreGladius.png';
+const LOGO_POR_DEFECTO = '/StoreGladius.png';
+const PREFIJO_MODO_CLIENTE = 'valhalla_modo_oscuro_cliente_';
 const MAX_IMAGENES_PRODUCTO = 3;
+
+const leerPreferenciaCliente = (storeId) => {
+  if (!storeId) return null;
+  try {
+    const guardado = localStorage.getItem(`${PREFIJO_MODO_CLIENTE}${storeId}`);
+    if (guardado === 'dark') return true;
+    if (guardado === 'light') return false;
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+const guardarPreferenciaCliente = (storeId, activo) => {
+  if (!storeId) return;
+  try {
+    localStorage.setItem(
+      `${PREFIJO_MODO_CLIENTE}${storeId}`,
+      activo ? 'dark' : 'light'
+    );
+  } catch {
+    // Ignorar errores de almacenamiento local
+  }
+};
 
 const obtenerImagenesProducto = (product) => {
   if (!product) return [];
@@ -86,6 +112,10 @@ export const CatalogoPublico = () => {
   const [ahoraMs, setAhoraMs] = useState(() => Date.now());
   const [errorTienda, setErrorTienda] = useState(false);
   const [bannerError, setBannerError] = useState(false);
+  const [logoError, setLogoError] = useState(false);
+  const [modoOscuroVista, setModoOscuroVista] = useState(
+    () => leerPreferenciaCliente(storeId) ?? false
+  );
 
   const [carruselProducto, setCarruselProducto] = useState(null);
   const [carruselIdx, setCarruselIdx] = useState(0);
@@ -97,6 +127,13 @@ export const CatalogoPublico = () => {
     }, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  // Aplicar el tema elegido en el DOM de la tienda pública
+  useEffect(() => {
+    const activo = Boolean(modoOscuroVista);
+    document.documentElement.classList.toggle('dark', activo);
+    document.documentElement.dataset.themeMode = activo ? 'dark' : 'light';
+  }, [modoOscuroVista]);
 
   useEffect(() => {
     let cancelado = false;
@@ -110,8 +147,14 @@ export const CatalogoPublico = () => {
     setLoading(true);
     setErrorTienda(false);
     setBannerError(false);
+    setLogoError(false);
     setFiltroCat('Todos');
     setBusqueda('');
+
+    const prefInicial = leerPreferenciaCliente(storeId);
+    if (prefInicial !== null) {
+      setModoOscuroVista(prefInicial);
+    }
 
     const cargarCategoriasYProductos = async () => {
       try {
@@ -161,8 +204,16 @@ export const CatalogoPublico = () => {
 
         const dataComercio = { id: comercioSnap.id, ...comercioSnap.data() };
         setComercio(dataComercio);
+        setLogoError(false);
+        setBannerError(false);
         setErrorTienda(false);
         setLoading(false);
+
+        // Si el visitante no eligió un tema manualmente, respetar el configurado por el comercio
+        const preferenciaVisitante = leerPreferenciaCliente(storeId);
+        if (preferenciaVisitante === null && typeof dataComercio.modoOscuro === 'boolean') {
+          setModoOscuroVista(dataComercio.modoOscuro);
+        }
 
         try {
           const actual = JSON.parse(localStorage.getItem('valhalla_comercio')) || {};
@@ -172,6 +223,7 @@ export const CatalogoPublico = () => {
               ...actual,
               id: dataComercio.id,
               colorTema: dataComercio.colorTema || actual.colorTema || 'emerald',
+              logoUrl: dataComercio.logoUrl || dataComercio.logo || actual.logoUrl || '',
               aliasTransferencia:
                 dataComercio.aliasTransferencia ??
                 dataComercio.alias ??
@@ -197,6 +249,12 @@ export const CatalogoPublico = () => {
       unsubComercio();
     };
   }, [storeId]);
+
+  const handleToggleModoCliente = () => {
+    const siguiente = !modoOscuroVista;
+    setModoOscuroVista(siguiente);
+    guardarPreferenciaCliente(storeId, siguiente);
+  };
 
   const tema = obtenerTemaComercio(comercio?.colorTema || 'emerald');
 
@@ -249,6 +307,11 @@ export const CatalogoPublico = () => {
 
   const urlBannerComercio = (comercio?.bannerUrl || comercio?.banner || '').trim();
   const bannerSrc = !bannerError && urlBannerComercio ? urlBannerComercio : BANNER_POR_DEFECTO;
+
+  const urlLogoComercio = String(comercio?.logoUrl || comercio?.logo || '').trim();
+  const usandoLogoPersonalizado = Boolean(urlLogoComercio && !logoError);
+  const logoSrc = usandoLogoPersonalizado ? urlLogoComercio : LOGO_POR_DEFECTO;
+
   const nombreTienda =
     comercio?.name || comercio?.nombreComercio || comercio?.nombre || 'Tienda Digital';
   const aliasComercio = String(
@@ -265,7 +328,7 @@ export const CatalogoPublico = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
         <p className={`font-bold text-xs uppercase tracking-widest animate-pulse ${tema.loaderTexto}`}>
           Cargando Catálogo Digital...
         </p>
@@ -275,12 +338,14 @@ export const CatalogoPublico = () => {
 
   if (errorTienda) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4 text-center">
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center p-4 text-center">
         <div className="w-16 h-16 bg-rose-100 text-rose-600 rounded-3xl flex items-center justify-center mb-3 shadow-sm">
           <i className="bx bx-store-alt text-3xl"></i>
         </div>
-        <h2 className="text-xl font-black text-slate-900 mb-1">Comercio no encontrado</h2>
-        <p className="text-xs text-slate-500 mb-6">
+        <h2 className="text-xl font-black text-slate-900 dark:text-white mb-1">
+          Comercio no encontrado
+        </h2>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mb-6">
           El enlace al catálogo que intentaste abrir no existe o la tienda no está disponible.
         </p>
         <Link
@@ -294,19 +359,22 @@ export const CatalogoPublico = () => {
   }
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 text-slate-900 pb-28">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-28 transition-colors duration-200">
       <header
-        className={`bg-white/95 backdrop-blur-md sticky top-0 z-40 shadow-xs border-b-2 ${tema.bordeDestacado}`}
+        className={`bg-white/95 dark:bg-slate-900/95 backdrop-blur-md sticky top-0 z-40 shadow-xs border-b-2 ${tema.bordeDestacado}`}
       >
         <div className="max-w-7xl mx-auto px-3 sm:px-4 py-3 flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div
-              className={`w-10 h-10 sm:w-11 sm:h-11 rounded-2xl border flex items-center justify-center overflow-hidden shrink-0 shadow-inner ${tema.iconoSuave}`}
+              className={`w-10 h-10 sm:w-11 sm:h-11 rounded-2xl border flex items-center justify-center overflow-hidden shrink-0 shadow-inner dark:bg-slate-800 dark:border-slate-700 ${tema.iconoSuave}`}
             >
               <img
-                src="/StoreGladius.png"
-                alt={nombreTienda}
-                className="w-full h-full object-contain"
+                src={logoSrc}
+                alt={`Logo de ${nombreTienda}`}
+                onError={() => setLogoError(true)}
+                className={`w-full h-full ${
+                  usandoLogoPersonalizado ? 'object-cover' : 'object-contain'
+                }`}
               />
             </div>
             <div className="min-w-0">
@@ -321,7 +389,24 @@ export const CatalogoPublico = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleModoCliente}
+              title={modoOscuroVista ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
+              aria-label="Alternar tema claro u oscuro"
+              className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-100 border border-slate-200 dark:border-slate-700 px-2.5 sm:px-3 py-1.5 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+            >
+              <i
+                className={`bx ${
+                  modoOscuroVista ? 'bx-sun text-amber-400' : 'bx-moon'
+                } text-sm sm:text-base`}
+              ></i>
+              <span className="hidden sm:inline">
+                {modoOscuroVista ? 'Claro' : 'Oscuro'}
+              </span>
+            </button>
+
             <div
               className={`border px-2.5 sm:px-3 py-1.5 rounded-xl flex items-center gap-1.5 shadow-2xs whitespace-nowrap ${tema.badgeSuave}`}
             >
@@ -337,7 +422,7 @@ export const CatalogoPublico = () => {
       <main className="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-6 min-w-0 space-y-6">
         <section
           aria-label={`Banner de ${nombreTienda}`}
-          className="relative w-full h-36 sm:h-56 md:h-64 rounded-3xl overflow-hidden bg-slate-900 border border-slate-200 shadow-xs"
+          className="relative w-full h-36 sm:h-56 md:h-64 rounded-3xl overflow-hidden bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs"
         >
           <img
             src={bannerSrc}
@@ -369,7 +454,7 @@ export const CatalogoPublico = () => {
         />
 
         {/* Buscador del Comercio */}
-        <div className="bg-white border border-slate-200 rounded-3xl p-3.5 sm:p-4 shadow-xs min-w-0">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-3.5 sm:p-4 shadow-xs min-w-0">
           <div className="relative flex items-center">
             <i
               className={`bx bx-search text-lg absolute left-3.5 pointer-events-none ${tema.loaderTexto}`}
@@ -379,7 +464,7 @@ export const CatalogoPublico = () => {
               value={busqueda}
               onChange={(e) => setBusqueda(e.target.value)}
               placeholder={`Buscar en ${nombreTienda}...`}
-              className={`w-full bg-slate-50 border border-slate-200 rounded-2xl pl-10 pr-9 py-2.5 text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:bg-white focus:ring-2 outline-none transition-all ${tema.inputFoco}`}
+              className={`w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl pl-10 pr-9 py-2.5 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 outline-none transition-all ${tema.inputFoco}`}
             />
             {busqueda && (
               <button
@@ -396,7 +481,7 @@ export const CatalogoPublico = () => {
 
         {/* Sección Fuego: Oferta Relámpago */}
         {relampagoActivo && productosRelampago.length > 0 && (
-          <section className="bg-orange-50/70 border-2 border-orange-300 rounded-3xl p-4 sm:p-5 space-y-4">
+          <section className="bg-orange-50/70 dark:bg-orange-950/30 border-2 border-orange-300 dark:border-orange-700 rounded-3xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="bg-orange-600 text-white text-xs font-black px-3 py-1 rounded-full uppercase tracking-wider shadow-xs">
                 🔥 Oferta Relámpago · Solo de Contado
@@ -423,9 +508,9 @@ export const CatalogoPublico = () => {
 
         {/* Sección Outlet */}
         {productosOutlet.length > 0 && (
-          <section className="bg-white border-2 border-slate-200 rounded-3xl p-4 sm:p-5 space-y-4 shadow-xs">
+          <section className="bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-5 space-y-4 shadow-xs">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-slate-900">
+              <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-slate-900 dark:text-white">
                 🏷️ Outlet
               </h2>
               <span className="text-[11px] font-bold text-slate-500">
@@ -451,7 +536,7 @@ export const CatalogoPublico = () => {
         {/* Catálogo General */}
         <section className="space-y-4">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-slate-900">
+            <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-slate-900 dark:text-white">
               {filtroCat === 'Todos' ? 'Todos los Productos' : `Categoría: ${filtroCat}`}
             </h2>
             <span className="text-[11px] font-bold text-slate-500">
@@ -461,8 +546,8 @@ export const CatalogoPublico = () => {
           </div>
 
           {productosCatalogo.length === 0 ? (
-            <div className="text-center py-20 bg-white rounded-3xl border border-slate-200 p-8 shadow-xs">
-              <p className="text-slate-600 font-bold text-sm">
+            <div className="text-center py-20 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-8 shadow-xs">
+              <p className="text-slate-600 dark:text-slate-300 font-bold text-sm">
                 {busqueda.trim()
                   ? `No se encontraron productos para "${busqueda.trim()}" en ${nombreTienda}.`
                   : 'No hay productos cargados en esta categoría actualmente.'}
@@ -492,7 +577,7 @@ export const CatalogoPublico = () => {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl max-w-xl w-full p-5 md:p-6 shadow-2xl border border-slate-200 relative"
+            className="bg-white dark:bg-slate-900 rounded-3xl max-w-xl w-full p-5 md:p-6 shadow-2xl border border-slate-200 dark:border-slate-800 relative"
           >
             <button
               type="button"
@@ -509,12 +594,12 @@ export const CatalogoPublico = () => {
               >
                 Galería ({carruselIdx + 1} / {slidesCarrusel.length})
               </span>
-              <h3 className="text-base md:text-lg font-black text-slate-900 mt-1.5">
+              <h3 className="text-base md:text-lg font-black text-slate-900 dark:text-white mt-1.5">
                 {carruselProducto.nombre}
               </h3>
             </div>
 
-            <div className="relative w-full h-64 sm:h-80 bg-slate-50 rounded-2xl border border-slate-200 overflow-hidden">
+            <div className="relative w-full h-64 sm:h-80 bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
               {slidesCarrusel.map((imgUrl, idx) => {
                 const esActiva = idx === carruselIdx;
                 return (
@@ -576,7 +661,7 @@ export const CatalogoPublico = () => {
             )}
 
             {carruselProducto.descripcion && (
-              <p className="mt-4 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-2xl p-3 leading-relaxed">
+              <p className="mt-4 text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-3 leading-relaxed">
                 {carruselProducto.descripcion}
               </p>
             )}
