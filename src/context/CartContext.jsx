@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 
 const CartContext = createContext();
 const CLAVE_CARRITO_LOCAL = 'valhalla_carrito';
@@ -24,6 +24,8 @@ export const CartProvider = ({ children }) => {
     }
   });
 
+  const [isCartOpen, setIsCartOpen] = useState(false);
+
   useEffect(() => {
     try {
       localStorage.setItem(CLAVE_CARRITO_LOCAL, JSON.stringify(cart));
@@ -31,6 +33,18 @@ export const CartProvider = ({ children }) => {
       console.error('Error al guardar el carrito en localStorage:', error);
     }
   }, [cart]);
+
+  const openCart = useCallback(() => {
+    setIsCartOpen(true);
+  }, []);
+
+  const closeCart = useCallback(() => {
+    setIsCartOpen(false);
+  }, []);
+
+  const toggleCart = useCallback(() => {
+    setIsCartOpen((prev) => !prev);
+  }, []);
 
   const addToCart = (product) => {
     if (!product?.id) return;
@@ -133,6 +147,7 @@ export const CartProvider = ({ children }) => {
 
   const clearCart = () => {
     setCart([]);
+    setIsCartOpen(false);
     try {
       localStorage.removeItem(CLAVE_CARRITO_LOCAL);
     } catch {
@@ -156,7 +171,12 @@ export const CartProvider = ({ children }) => {
         updateQuantity,
         clearCart,
         totalItems,
-        totalPrice
+        totalPrice,
+        isCartOpen,
+        setIsCartOpen,
+        openCart,
+        closeCart,
+        toggleCart
       }}
     >
       {children}

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { db } from '../services/firebase';
-import { collection, getDocs, doc, getDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, onSnapshot } from 'firebase/firestore';
 import { ProductCard } from '../components/store/ProductCard';
 import { CategoryNav } from '../components/store/CategoryNav';
 import { CartDrawer } from '../components/store/CartDrawer';
@@ -54,7 +54,7 @@ const coincideConBusqueda = (product, termino) => {
     product.tipoPromo,
     product.disponibilidad,
     product.demoraPedido,
-    textosFicha
+    textosFicha,
   ]
     .filter(Boolean)
     .join(' ')
@@ -99,32 +99,25 @@ export const CatalogoPublico = () => {
   }, []);
 
   useEffect(() => {
-    const fetchTiendaPublica = async () => {
-      if (!storeId) {
-        setErrorTienda(true);
-        setLoading(false);
-        return;
-      }
+    let cancelado = false;
 
+    if (!storeId) {
+      setErrorTienda(true);
+      setLoading(false);
+      return undefined;
+    }
+
+    setLoading(true);
+    setErrorTienda(false);
+    setBannerError(false);
+    setFiltroCat('Todos');
+    setBusqueda('');
+
+    const cargarCategoriasYProductos = async () => {
       try {
-        setLoading(true);
-        setErrorTienda(false);
-        setBannerError(false);
-        setFiltroCat('Todos');
-        setBusqueda('');
-
-        const comercioDocRef = doc(db, 'comercios', storeId);
-        const comercioSnap = await getDoc(comercioDocRef);
-
-        if (!comercioSnap.exists()) {
-          setErrorTienda(true);
-          setLoading(false);
-          return;
-        }
-
-        setComercio({ id: comercioSnap.id, ...comercioSnap.data() });
-
         const catSnapshot = await getDocs(collection(db, 'comercios', storeId, 'categorias'));
+        if (cancelado) return;
+
         const listaCatsDocs = catSnapshot.docs
           .map((item) => ({ id: item.id, nombre: item.data().nombre }))
           .filter((c) => Boolean(c.nombre));
@@ -140,21 +133,69 @@ export const CatalogoPublico = () => {
               id: item.id,
               categoriaId: cat.id,
               categoria: item.data().categoria || cat.nombre,
-              ...item.data()
+              ...item.data(),
             }));
           })
         );
 
-        setProductos(productosPorCategoria.flat());
+        if (!cancelado) {
+          setProductos(productosPorCategoria.flat());
+        }
       } catch (error) {
-        console.error('Error al cargar la tienda pública:', error);
-        setErrorTienda(true);
-      } finally {
-        setLoading(false);
+        console.error('Error al cargar categorías/productos de la tienda:', error);
       }
     };
 
-    fetchTiendaPublica();
+    cargarCategoriasYProductos();
+
+    const comercioDocRef = doc(db, 'comercios', storeId);
+    const unsubComercio = onSnapshot(
+      comercioDocRef,
+      (comercioSnap) => {
+        if (cancelado) return;
+        if (!comercioSnap.exists()) {
+          setErrorTienda(true);
+          setLoading(false);
+          return;
+        }
+
+        const dataComercio = { id: comercioSnap.id, ...comercioSnap.data() };
+        setComercio(dataComercio);
+        setErrorTienda(false);
+        setLoading(false);
+
+        try {
+          const actual = JSON.parse(localStorage.getItem('valhalla_comercio')) || {};
+          localStorage.setItem(
+            'valhalla_comercio',
+            JSON.stringify({
+              ...actual,
+              id: dataComercio.id,
+              colorTema: dataComercio.colorTema || actual.colorTema || 'emerald',
+              aliasTransferencia:
+                dataComercio.aliasTransferencia ??
+                dataComercio.alias ??
+                dataComercio.aliasComercio ??
+                actual.aliasTransferencia ??
+                '',
+            })
+          );
+        } catch {
+          // Ignorar errores de almacenamiento local
+        }
+      },
+      (error) => {
+        if (cancelado) return;
+        console.error('Error al escuchar la tienda pública:', error);
+        setErrorTienda(true);
+        setLoading(false);
+      }
+    );
+
+    return () => {
+      cancelado = true;
+      unsubComercio();
+    };
   }, [storeId]);
 
   const tema = obtenerTemaComercio(comercio?.colorTema || 'emerald');
@@ -208,7 +249,15 @@ export const CatalogoPublico = () => {
 
   const urlBannerComercio = (comercio?.bannerUrl || comercio?.banner || '').trim();
   const bannerSrc = !bannerError && urlBannerComercio ? urlBannerComercio : BANNER_POR_DEFECTO;
-  const nombreTienda = comercio?.name || comercio?.nombreComercio || comercio?.nombre || 'Tienda Digital';
+  const nombreTienda =
+    comercio?.name || comercio?.nombreComercio || comercio?.nombre || 'Tienda Digital';
+  const aliasComercio = String(
+    comercio?.aliasTransferencia ||
+      comercio?.alias ||
+      comercio?.aliasComercio ||
+      comercio?.datosBancarios?.alias ||
+      ''
+  ).trim();
 
   const imagenesCarruselActual = obtenerImagenesProducto(carruselProducto);
   const slidesCarrusel =
@@ -545,6 +594,9 @@ export const CatalogoPublico = () => {
         isOpen={isCheckoutOpen}
         onClose={() => setIsCheckoutOpen(false)}
         colorTema={tema.id}
+        storeId={storeId}
+        comercio={comercio}
+        aliasTransferencia={aliasComercio}
       />
     </div>
   );

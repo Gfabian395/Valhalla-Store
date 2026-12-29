@@ -50,7 +50,6 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
   // Rutas de navegación para las pestañas superiores
   const rutaCatalogo = storeId ? `/store/${storeId}` : '/';
   const rutaArmado = storeId ? `/store/${storeId}/armado` : '/armado';
-  const rutaSucursal = storeId ? `/store/${storeId}/sucursal` : '/sucursal';
   const rutaConfiguracion = '/configuracion';
 
   // URL pública y única del catálogo de este comercio
@@ -165,10 +164,6 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
               <i className="bx bx-package text-sm"></i>
               Pedidos
             </NavLink>
-            <NavLink to={rutaSucursal} className={clasePestana}>
-              <i className="bx bx-check-shield text-sm"></i>
-              Sucursal
-            </NavLink>
             <NavLink to={rutaConfiguracion} className={clasePestana}>
               <i className="bx bx-cog text-sm"></i>
               Configuración
@@ -223,10 +218,6 @@ export const Navbar = ({ vistaAdmin, onLogout, colorTema }) => {
           <NavLink to={rutaArmado} className={clasePestana}>
             <i className="bx bx-package text-sm"></i>
             Pedidos
-          </NavLink>
-          <NavLink to={rutaSucursal} className={clasePestana}>
-            <i className="bx bx-check-shield text-sm"></i>
-            Sucursal
           </NavLink>
           <NavLink to={rutaConfiguracion} className={clasePestana}>
             <i className="bx bx-cog text-sm"></i>

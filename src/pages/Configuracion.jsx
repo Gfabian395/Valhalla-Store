@@ -55,8 +55,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
   // Datos bloqueados por Google Auth / Plataforma
   const duenoNombreAuth =
     comercioInicial.duenoNombre || usuarioAuth?.displayName || 'Titular Google Auth';
-  const duenoEmailAuth =
-    comercioInicial.duenoEmail || usuarioAuth?.email || '';
+  const duenoEmailAuth = comercioInicial.duenoEmail || usuarioAuth?.email || '';
   const [nombreComercioAuth, setNombreComercioAuth] = useState(
     comercioInicial.name || comercioInicial.nombreComercio || 'Valhalla Store'
   );
@@ -90,7 +89,10 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
     comercioInicial.habilitarEnvioWhatsapp !== false
   );
   const [aliasTransferencia, setAliasTransferencia] = useState(
-    comercioInicial.aliasTransferencia || ''
+    comercioInicial.aliasTransferencia ||
+      comercioInicial.alias ||
+      comercioInicial.aliasComercio ||
+      ''
   );
 
   // 2 roles operativos aislados (por defecto el dueño; máximo 3 cambios por rol)
@@ -141,7 +143,9 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
         const snap = await getDoc(doc(db, 'comercios', storeId));
         if (snap.exists()) {
           const data = snap.data();
-          setNombreComercioAuth(data.name || data.nombreComercio || nombreComercioAuth);
+          setNombreComercioAuth(
+            (prev) => data.name || data.nombreComercio || prev || 'Valhalla Store'
+          );
           setWhatsappComercio(data.whatsapp || data.phone || '');
           setDireccionSucursal(data.direccionSucursal || '');
           if (data.colorTema && !colorTemaProp) {
@@ -162,9 +166,14 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
           if (typeof data.habilitarEnvioWhatsapp === 'boolean') {
             setHabilitarEnvioWhatsapp(data.habilitarEnvioWhatsapp);
           }
-          if (data.aliasTransferencia) {
-            setAliasTransferencia(data.aliasTransferencia);
-          }
+
+          const aliasDesdeFirestore =
+            data.aliasTransferencia ??
+            data.alias ??
+            data.aliasComercio ??
+            data.datosBancarios?.alias ??
+            '';
+          setAliasTransferencia(String(aliasDesdeFirestore));
 
           const duenoRefEmail = String(
             data.duenoEmail || usuarioAuth?.email || emailBaseDueno
@@ -225,7 +234,14 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
     };
 
     cargarConfiguracion();
-  }, [storeId]);
+  }, [
+    storeId,
+    colorTemaProp,
+    emailBaseDueno,
+    nombreBaseDueno,
+    usuarioAuth?.displayName,
+    usuarioAuth?.email,
+  ]);
 
   const tema = obtenerTemaComercio(colorTema);
   const diasRestantes = useMemo(
@@ -292,6 +308,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
 
     const totalCambiosArmado = cambiosArmadoUsados + (cambioArmadoSolicitado ? 1 : 0);
     const totalCambiosSucursal = cambiosSucursalUsados + (cambioSucursalSolicitado ? 1 : 0);
+    const aliasLimpio = aliasTransferencia.trim();
 
     // Solo campos editables por el comercio (no se sobreescriben nombre/titular/email ni alta/baja)
     const payload = {
@@ -302,7 +319,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
       duracionRelampagoHHMM: duracionRelampagoHHMM.trim() || '01:00',
       habilitarRetiroSucursal,
       habilitarEnvioWhatsapp,
-      aliasTransferencia: aliasTransferencia.trim(),
+      aliasTransferencia: aliasLimpio,
       roles: {
         armado: {
           nombre: rolArmado.nombre.trim() || nombreBaseDueno,
@@ -328,12 +345,15 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
 
     try {
       const actual = leerComercioLocal();
+      const { actualizadoEn: _ignorar, ...payloadLocal } = payload;
       localStorage.setItem(
         'valhalla_comercio',
-        JSON.stringify({ ...actual, ...payload, actualizadoEn: undefined })
+        JSON.stringify({ ...actual, ...payloadLocal })
       );
       window.dispatchEvent(
-        new CustomEvent('valhalla:comercio-actualizado', { detail: { colorTema } })
+        new CustomEvent('valhalla:comercio-actualizado', {
+          detail: { colorTema, aliasTransferencia: aliasLimpio },
+        })
       );
       window.dispatchEvent(
         new CustomEvent('valhalla:tema-cambiado', { detail: { colorTema } })
@@ -462,7 +482,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
             </div>
           </section>
 
-          {/* Datos del Dueño y Comercio (bloqueados por Google Auth salvo dirección y WhatsApp) */}
+          {/* Datos del Dueño y Comercio */}
           <section className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-black text-slate-900">
@@ -538,7 +558,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
             </div>
           </section>
 
-          {/* 2 Usuarios / Roles Operativos Aislados (máximo 3 cambios por rol) */}
+          {/* 2 Usuarios / Roles Operativos Aislados */}
           <section className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
             <div>
               <h2 className="text-base font-black text-slate-900">
@@ -736,7 +756,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
               disabled={guardando}
               className={`px-6 py-3.5 rounded-2xl text-xs sm:text-sm font-black uppercase tracking-wider shadow-lg transition active:scale-95 cursor-pointer disabled:opacity-60 ${tema.botonPrimario}`}
             >
-              {guardando ? 'Guardando configuración...' : 'Guardar Configuración'}
+              {guardando ? 'Guardando...' : 'Guardar configuración'}
             </button>
           </div>
         </form>

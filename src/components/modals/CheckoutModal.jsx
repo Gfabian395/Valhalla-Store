@@ -14,13 +14,36 @@ import { useCart } from '../../context/CartContext';
 import { obtenerTemaComercio } from '../../utils/temasComercio';
 import PedidoConfirmadoModal from './PedidoConfirmadoModal';
 
-const leerColorTema = () => {
+const leerComercioLocal = () => {
   try {
-    const comercioLocal = JSON.parse(localStorage.getItem('valhalla_comercio')) || {};
-    return comercioLocal.colorTema || 'emerald';
+    return JSON.parse(localStorage.getItem('valhalla_comercio')) || {};
   } catch {
-    return 'emerald';
+    return {};
   }
+};
+
+const extraerAliasComercio = (data = {}) =>
+  String(
+    data?.aliasTransferencia ||
+      data?.alias ||
+      data?.aliasComercio ||
+      data?.datosBancarios?.alias ||
+      ''
+  ).trim();
+
+const esPagoTransferenciaOMercadoPago = (medioPago = '') => {
+  const m = String(medioPago || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_');
+
+  return (
+    m.includes('transfer') ||
+    m.includes('mercado_pago') ||
+    m.includes('mercadopago') ||
+    m === 'mp' ||
+    m.includes('alias')
+  );
 };
 
 const obtenerEncabezadoVenta = (itemsCarrito, nombreTienda) => {
@@ -81,6 +104,8 @@ export const CheckoutModal = ({
 
   const [telefonoComercio, setTelefonoComercio] = useState('');
   const [nombreComercio, setNombreComercio] = useState('VALHALLA STORE');
+  const [aliasComercio, setAliasComercio] = useState(() => extraerAliasComercio(leerComercioLocal()));
+  const [copiadoAlias, setCopiadoAlias] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const [temaIdActual, setTemaIdActual] = useState(() => colorTema || leerColorTema());
 
@@ -101,32 +126,33 @@ export const CheckoutModal = ({
   }, [colorTema]);
 
   useEffect(() => {
-    const sincronizarTema = (evento) => {
+    const sincronizarTemaYComercio = (evento) => {
+      const local = leerComercioLocal();
       setTemaIdActual(evento?.detail?.colorTema || colorTema || leerColorTema());
+      const aliasEvento = evento?.detail?.aliasTransferencia;
+      setAliasComercio(
+        String(aliasEvento !== undefined ? aliasEvento : extraerAliasComercio(local)).trim()
+      );
     };
 
-    window.addEventListener('valhalla:tema-cambiado', sincronizarTema);
-    window.addEventListener('valhalla:comercio-actualizado', sincronizarTema);
-    window.addEventListener('storage', sincronizarTema);
+    window.addEventListener('valhalla:tema-cambiado', sincronizarTemaYComercio);
+    window.addEventListener('valhalla:comercio-actualizado', sincronizarTemaYComercio);
+    window.addEventListener('storage', sincronizarTemaYComercio);
     return () => {
-      window.removeEventListener('valhalla:tema-cambiado', sincronizarTema);
-      window.removeEventListener('valhalla:comercio-actualizado', sincronizarTema);
-      window.removeEventListener('storage', sincronizarTema);
+      window.removeEventListener('valhalla:tema-cambiado', sincronizarTemaYComercio);
+      window.removeEventListener('valhalla:comercio-actualizado', sincronizarTemaYComercio);
+      window.removeEventListener('storage', sincronizarTemaYComercio);
     };
   }, [colorTema]);
 
   useEffect(() => {
     const fetchDatosComercio = async () => {
+      const comercioLocal = leerComercioLocal();
+
       if (!storeIdActivo) {
-        const comercioLocal = (() => {
-          try {
-            return JSON.parse(localStorage.getItem('valhalla_comercio')) || {};
-          } catch {
-            return {};
-          }
-        })();
         setTelefonoComercio(comercioLocal.phone || comercioLocal.whatsapp || '');
         setNombreComercio(comercioLocal.name || comercioLocal.nombreComercio || 'VALHALLA STORE');
+        setAliasComercio(extraerAliasComercio(comercioLocal));
         if (!colorTema && comercioLocal.colorTema) {
           setTemaIdActual(comercioLocal.colorTema);
         }
@@ -140,12 +166,16 @@ export const CheckoutModal = ({
           const data = docSnap.data();
           setTelefonoComercio(data.phone || data.whatsapp || '');
           setNombreComercio(data.name || data.nombreComercio || 'VALHALLA STORE');
+          setAliasComercio(extraerAliasComercio(data) || extraerAliasComercio(comercioLocal));
           if (!colorTema && data.colorTema) {
             setTemaIdActual(data.colorTema);
           }
+        } else {
+          setAliasComercio(extraerAliasComercio(comercioLocal));
         }
       } catch (error) {
         console.error('Error al obtener datos del comercio para el checkout:', error);
+        setAliasComercio(extraerAliasComercio(comercioLocal));
       }
     };
 
@@ -157,6 +187,19 @@ export const CheckoutModal = ({
   if (!isOpen && !pedidoConfirmado) return null;
 
   const tema = obtenerTemaComercio(temaIdActual);
+  const mostrarAlias = esPagoTransferenciaOMercadoPago(medioPago);
+  const aliasParaPedido = mostrarAlias ? aliasComercio : '';
+
+  const copiarAlias = async () => {
+    if (!aliasComercio) return;
+    try {
+      await navigator.clipboard.writeText(aliasComercio);
+      setCopiadoAlias(true);
+      setTimeout(() => setCopiadoAlias(false), 1800);
+    } catch {
+      alert(`Alias del comercio: ${aliasComercio}`);
+    }
+  };
 
   const resolverCategoriaIdItem = async (item) => {
     if (item?.categoriaId) return item.categoriaId;
@@ -314,6 +357,9 @@ export const CheckoutModal = ({
         direccionEntrega: '',
         clienteDireccion: 'Retiro en sucursal (caja sellada)',
         medioPago,
+        metodoPago: medioPago,
+        aliasComercio: aliasParaPedido,
+        aliasTransferencia: aliasParaPedido,
         pagado: false,
         notaArmado: notaArmado.trim(),
         estante: '',
@@ -334,7 +380,9 @@ export const CheckoutModal = ({
         pin,
         nombreFantasia: nombre.trim(),
         total: Number(totalPrice) || 0,
-        medioPago
+        medioPago,
+        aliasComercio: aliasParaPedido,
+        aliasTransferencia: aliasParaPedido
       });
 
       clearCart();
@@ -374,8 +422,11 @@ export const CheckoutModal = ({
       if (referenciasEntrega.trim()) {
         mensaje += `*Referencias:* ${referenciasEntrega.trim()}\n`;
       }
-      mensaje += `*Medio de pago:* ${medioPago}\n\n`;
-      mensaje += `*DETALLE DEL PEDIDO:*\n`;
+      mensaje += `*Medio de pago:* ${medioPago}\n`;
+      if (mostrarAlias && aliasComercio) {
+        mensaje += `*Alias del comercio:* ${aliasComercio}\n`;
+      }
+      mensaje += `\n*DETALLE DEL PEDIDO:*\n`;
 
       const itemsResumen = construirItemsDetallados().map((item) => {
         const notas = [];
@@ -416,6 +467,9 @@ export const CheckoutModal = ({
             clienteDireccion: direccion.trim(),
             referenciasEntrega: referenciasEntrega.trim(),
             medioPago,
+            metodoPago: medioPago,
+            aliasComercio: aliasParaPedido,
+            aliasTransferencia: aliasParaPedido,
             pagado: false,
             notaArmado: notaArmado.trim(),
             estado: 'nuevo',
@@ -610,6 +664,28 @@ export const CheckoutModal = ({
               <option value="Mercado Pago">Mercado Pago</option>
             </select>
           </div>
+
+          {mostrarAlias && (
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] font-black uppercase tracking-wider text-emerald-800">
+                  Alias / CBU para {medioPago}
+                </div>
+                <div className="font-mono text-sm font-black text-slate-900 truncate">
+                  {aliasComercio || 'No configurado en Configuración'}
+                </div>
+              </div>
+              {aliasComercio && (
+                <button
+                  type="button"
+                  onClick={copiarAlias}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black uppercase cursor-pointer shrink-0"
+                >
+                  {copiadoAlias ? 'Copiado ✓' : 'Copiar'}
+                </button>
+              )}
+            </div>
+          )}
 
           {modoEntrega === 'retiro' && (
             <div>
