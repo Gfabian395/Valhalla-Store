@@ -135,7 +135,7 @@ const ALIAS_IMAGEN = [
   'img'
 ];
 
-const extraerFilasYImagenesConEncabezadoAutomatico = (hoja) => {
+const extraerFilasYImagenesConEncabezadoAutomatico = (hoja, nombreHoja = '') => {
   const matriz = XLSX.utils.sheet_to_json(hoja, { header: 1, defval: '' });
   if (!Array.isArray(matriz) || matriz.length === 0) return [];
 
@@ -220,6 +220,7 @@ const extraerFilasYImagenesConEncabezadoAutomatico = (hoja) => {
     }
 
     obj.__imagenUrl = imagenUrl;
+    obj.__nombreHoja = nombreHoja;
     return obj;
   });
 };
@@ -248,6 +249,8 @@ export const ImportarExcelModal = ({
 
   const [nombreArchivo, setNombreArchivo] = useState('');
   const [filasAnalizadas, setFilasAnalizadas] = useState([]);
+  const [categoriasACrear, setCategoriasACrear] = useState([]); // [{ norm, nombre }]
+  const [migrarTodasLasHojas, setMigrarTodasLasHojas] = useState(true);
   const [filtroVista, setFiltroVista] = useState('todos'); // 'todos' | 'aumento' | 'baja' | 'nuevo' | 'sin_cambio'
   const [categoriaPorDefecto, setCategoriaPorDefecto] = useState('');
   const [errorArchivo, setErrorArchivo] = useState('');
@@ -259,6 +262,7 @@ export const ImportarExcelModal = ({
 
     setNombreArchivo('');
     setFilasAnalizadas([]);
+    setCategoriasACrear([]);
     setFiltroVista('todos');
     setErrorArchivo('');
     setResultadoAplicado('');
@@ -315,27 +319,27 @@ export const ImportarExcelModal = ({
   const descargarPlantilla = () => {
     const filasEjemplo = [
       {
-        codigo: 'HAM-001',
-        nombre: 'Hamburguesa Clásica',
-        precio: 5500,
-        categoria: categoriasBase[0]?.nombre || 'General',
+        codigo: 'REM-001',
+        nombre: 'Remera Básica Algodón',
+        precio: 14500,
+        categoria: categoriasBase[0]?.nombre || 'Remeras',
         stock: 20,
         imagen: 'https://ejemplo.com/foto.webp'
       },
       {
-        codigo: 'BEB-002',
-        nombre: 'Gaseosa 500ml',
-        precio: 2200,
-        categoria: categoriasBase[0]?.nombre || 'General',
-        stock: 50,
+        codigo: 'PAN-002',
+        nombre: 'Pantalón Jogger',
+        precio: 28900,
+        categoria: 'Pantalones',
+        stock: 15,
         imagen: ''
       }
     ];
 
     const hoja = XLSX.utils.json_to_sheet(filasEjemplo);
     const libro = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(libro, hoja, 'ListaPrecios');
-    XLSX.writeFile(libro, 'plantilla-precios-valhalla.xlsx');
+    XLSX.utils.book_append_sheet(libro, hoja, 'Catalogo');
+    XLSX.writeFile(libro, 'plantilla-migracion-valhalla.xlsx');
   };
 
   const procesarArchivoExcel = async (e) => {
@@ -345,18 +349,26 @@ export const ImportarExcelModal = ({
     setErrorArchivo('');
     setResultadoAplicado('');
     setNombreArchivo(archivo.name);
+    setCategoriasACrear([]);
 
     try {
       const buffer = await archivo.arrayBuffer();
       const workbook = XLSX.read(buffer, { type: 'array' });
-      const primeraHoja = workbook.SheetNames[0];
-      if (!primeraHoja) {
+      const hojasDisponibles = workbook.SheetNames || [];
+      if (hojasDisponibles.length === 0) {
         setErrorArchivo('El archivo Excel no contiene hojas válidas.');
         return;
       }
 
-      const filasCrudas = extraerFilasYImagenesConEncabezadoAutomatico(
-        workbook.Sheets[primeraHoja]
+      const hojasAProcesar = migrarTodasLasHojas
+        ? hojasDisponibles
+        : [hojasDisponibles[0]];
+
+      const filasCrudas = hojasAProcesar.flatMap((nombreHoja) =>
+        extraerFilasYImagenesConEncabezadoAutomatico(
+          workbook.Sheets[nombreHoja],
+          nombreHoja
+        )
       );
 
       if (!filasCrudas.length) {
@@ -373,11 +385,12 @@ export const ImportarExcelModal = ({
         if (nom) mapaPorNombre.set(nom, prod);
       });
 
-      const mapaCategoriasPorNombre = new Map();
+      const mapaCategoriasExistentes = new Map();
       categoriasBase.forEach((cat) => {
-        mapaCategoriasPorNombre.set(normalizarTexto(cat.nombre), cat);
+        mapaCategoriasExistentes.set(normalizarTexto(cat.nombre), cat);
       });
 
+      const mapaNuevasCategorias = new Map();
       const categoriaFallbackId = categoriasBase[0]?.id || '';
       const resultadoMapeo = [];
 
@@ -390,12 +403,18 @@ export const ImportarExcelModal = ({
         const nombreRaw = String(buscarColumna(filaNorm, ALIAS_NOMBRE)).trim();
         const precioRaw = buscarColumna(filaNorm, ALIAS_PRECIO);
         const codigoRaw = String(buscarColumna(filaNorm, ALIAS_CODIGO)).trim();
-        const categoriaRaw = String(buscarColumna(filaNorm, ALIAS_CATEGORIA)).trim();
+        const categoriaColumna = String(buscarColumna(filaNorm, ALIAS_CATEGORIA)).trim();
         const stockRaw = buscarColumna(filaNorm, ALIAS_STOCK);
         const imagenUrl = String(filaOriginal.__imagenUrl || '').trim();
 
         const precioNuevo = parsearPrecioAR(precioRaw);
         if (!nombreRaw || precioNuevo <= 0) return;
+
+        // Si no hay columna categoría y hay varias hojas, usa el nombre de la hoja
+        const nombreHojaLimpio =
+          hojasAProcesar.length > 1 ? String(filaOriginal.__nombreHoja || '').trim() : '';
+        const categoriaRaw = categoriaColumna || nombreHojaLimpio;
+        const catNorm = normalizarTexto(categoriaRaw);
 
         const codNorm = normalizarTexto(codigoRaw);
         const nomNorm = normalizarTexto(nombreRaw);
@@ -436,6 +455,8 @@ export const ImportarExcelModal = ({
             productoId: existente.id,
             categoriaId: existente.categoriaId,
             categoriaNombre: existente.categoria || '',
+            categoriaNorm: normalizarTexto(existente.categoria || ''),
+            esCategoriaNueva: false,
             codigo: codigoRaw || existente.codigo || existente.sku || '',
             nombre: existente.nombre || nombreRaw,
             precioAnterior,
@@ -449,18 +470,32 @@ export const ImportarExcelModal = ({
                 : null
           });
         } else {
-          const catMatch =
-            (categoriaRaw && mapaCategoriasPorNombre.get(normalizarTexto(categoriaRaw))) ||
-            null;
+          const catExistente = catNorm ? mapaCategoriasExistentes.get(catNorm) : null;
+          let esCategoriaNueva = false;
+
+          if (!catExistente && catNorm) {
+            esCategoriaNueva = true;
+            if (!mapaNuevasCategorias.has(catNorm)) {
+              mapaNuevasCategorias.set(catNorm, {
+                norm: catNorm,
+                nombre: categoriaRaw
+              });
+            }
+          }
 
           resultadoMapeo.push({
             uid: `new-${idx}-${nomNorm}`,
             estado: 'nuevo',
             seleccionado: true,
             productoId: null,
-            categoriaId: catMatch?.id || categoriaFallbackId,
+            categoriaId: catExistente?.id || (esCategoriaNueva ? '' : categoriaFallbackId),
             categoriaNombre:
-              catMatch?.nombre || categoriaRaw || categoriasBase[0]?.nombre || '',
+              catExistente?.nombre ||
+              categoriaRaw ||
+              categoriasBase[0]?.nombre ||
+              'General',
+            categoriaNorm: catNorm || normalizarTexto(categoriasBase[0]?.nombre || 'General'),
+            esCategoriaNueva,
             codigo: codigoRaw,
             nombre: nombreRaw,
             precioAnterior: null,
@@ -484,6 +519,7 @@ export const ImportarExcelModal = ({
         return;
       }
 
+      setCategoriasACrear(Array.from(mapaNuevasCategorias.values()));
       setFilasAnalizadas(resultadoMapeo);
     } catch (err) {
       console.error('Error al leer Excel:', err);
@@ -501,6 +537,7 @@ export const ImportarExcelModal = ({
     let nuevos = 0;
     let sinCambio = 0;
     let seleccionados = 0;
+    const catsNuevasSeleccionadas = new Set();
 
     filasAnalizadas.forEach((f) => {
       if (f.estado === 'aumento') aumentos += 1;
@@ -508,10 +545,22 @@ export const ImportarExcelModal = ({
       else if (f.estado === 'nuevo') nuevos += 1;
       else sinCambio += 1;
 
-      if (f.seleccionado && f.estado !== 'sin_cambio') seleccionados += 1;
+      if (f.seleccionado && f.estado !== 'sin_cambio') {
+        seleccionados += 1;
+        if (f.estado === 'nuevo' && f.esCategoriaNueva && f.categoriaNorm) {
+          catsNuevasSeleccionadas.add(f.categoriaNorm);
+        }
+      }
     });
 
-    return { aumentos, bajas, nuevos, sinCambio, seleccionados };
+    return {
+      aumentos,
+      bajas,
+      nuevos,
+      sinCambio,
+      seleccionados,
+      catsNuevasCount: catsNuevasSeleccionadas.size
+    };
   }, [filasAnalizadas]);
 
   const filasVisibles = useMemo(() => {
@@ -543,7 +592,9 @@ export const ImportarExcelModal = ({
           ? {
               ...f,
               categoriaId: nuevaCatId,
-              categoriaNombre: catObj?.nombre || f.categoriaNombre
+              categoriaNombre: catObj?.nombre || f.categoriaNombre,
+              categoriaNorm: normalizarTexto(catObj?.nombre || f.categoriaNombre),
+              esCategoriaNueva: false
             }
           : f
       )
@@ -565,16 +616,6 @@ export const ImportarExcelModal = ({
       return;
     }
 
-    const nuevosSinCategoria = aProcesar.filter(
-      (f) => f.estado === 'nuevo' && !(f.categoriaId || categoriaPorDefecto)
-    );
-    if (nuevosSinCategoria.length > 0) {
-      setErrorArchivo(
-        'Para agregar productos nuevos primero creá al menos una categoría en el Panel.'
-      );
-      return;
-    }
-
     setAplicando(true);
     setErrorArchivo('');
 
@@ -582,7 +623,55 @@ export const ImportarExcelModal = ({
       const TAMANO_LOTE = 400;
       let actualizadosCount = 0;
       let creadosCount = 0;
+      let categoriasCreadasCount = 0;
 
+      // 1) Crear categorías faltantes en Firestore y mapear sus IDs
+      const mapaCatsIdPorNorm = new Map();
+      categoriasBase.forEach((c) => {
+        mapaCatsIdPorNorm.set(normalizarTexto(c.nombre), {
+          id: c.id,
+          nombre: c.nombre
+        });
+      });
+
+      const categoriasPendientes = [];
+      const yaEnLista = new Set();
+
+      aProcesar.forEach((fila) => {
+        if (fila.estado !== 'nuevo') return;
+        const norm = fila.categoriaNorm || normalizarTexto(fila.categoriaNombre || 'General');
+        if (!mapaCatsIdPorNorm.has(norm) && !yaEnLista.has(norm)) {
+          yaEnLista.add(norm);
+          categoriasPendientes.push({
+            norm,
+            nombre: fila.categoriaNombre || 'General'
+          });
+        }
+      });
+
+      if (categoriasPendientes.length > 0) {
+        const batchCats = writeBatch(db);
+        categoriasPendientes.forEach((catInfo) => {
+          const nuevaCatRef = doc(collection(db, 'comercios', storeId, 'categorias'));
+          batchCats.set(nuevaCatRef, {
+            nombre: catInfo.nombre,
+            creadoEn: serverTimestamp()
+          });
+          mapaCatsIdPorNorm.set(catInfo.norm, {
+            id: nuevaCatRef.id,
+            nombre: catInfo.nombre
+          });
+          categoriasCreadasCount += 1;
+        });
+        await batchCats.commit();
+
+        setCategoriasBase((prev) => [
+          ...prev,
+          ...categoriasPendientes.map((c) => mapaCatsIdPorNorm.get(c.norm))
+        ]);
+      }
+
+      // 2) Actualizar precios y crear productos en sus categorías
       for (let i = 0; i < aProcesar.length; i += TAMANO_LOTE) {
         const lote = aProcesar.slice(i, i + TAMANO_LOTE);
         const batch = writeBatch(db);
@@ -614,10 +703,20 @@ export const ImportarExcelModal = ({
             batch.update(prodRef, updates);
             actualizadosCount += 1;
           } else if (fila.estado === 'nuevo') {
-            const catDestinoId = fila.categoriaId || categoriaPorDefecto;
-            const catDestinoObj = categoriasBase.find((c) => c.id === catDestinoId);
+            const norm = fila.categoriaNorm || normalizarTexto(fila.categoriaNombre || 'General');
+            const infoCat =
+              mapaCatsIdPorNorm.get(norm) ||
+              (fila.categoriaId
+                ? { id: fila.categoriaId, nombre: fila.categoriaNombre || 'General' }
+                : null) ||
+              (categoriaPorDefecto
+                ? categoriasBase.find((c) => c.id === categoriaPorDefecto)
+                : null);
+
+            if (!infoCat?.id) return;
+
             const nuevoDocRef = doc(
-              collection(db, 'comercios', storeId, 'categorias', catDestinoId, 'productos')
+              collection(db, 'comercios', storeId, 'categorias', infoCat.id, 'productos')
             );
             batch.set(nuevoDocRef, {
               nombre: fila.nombre,
@@ -625,8 +724,8 @@ export const ImportarExcelModal = ({
               sku: fila.codigo || '',
               precioOferta: fila.precioNuevo,
               precio: fila.precioNuevo,
-              categoria: catDestinoObj?.nombre || fila.categoriaNombre || 'General',
-              categoriaId: catDestinoId,
+              categoria: infoCat.nombre || fila.categoriaNombre || 'General',
+              categoriaId: infoCat.id,
               tipoPromo: 'oferta',
               etiqueta: 'OFERTA',
               disponibilidad: fila.stockNuevo !== null ? 'con_stock' : 'normal',
@@ -644,12 +743,17 @@ export const ImportarExcelModal = ({
       }
 
       setResultadoAplicado(
-        `Cambios publicados: ${actualizadosCount} precios actualizados y ${creadosCount} productos nuevos agregados.`
+        `Migración/actualización lista: ${categoriasCreadasCount} categorías nuevas, ${creadosCount} productos nuevos y ${actualizadosCount} precios actualizados.`
       );
       setFilasAnalizadas([]);
+      setCategoriasACrear([]);
 
       if (typeof onImportacionCompletada === 'function') {
-        onImportacionCompletada({ actualizadosCount, creadosCount });
+        onImportacionCompletada({
+          categoriasCreadasCount,
+          actualizadosCount,
+          creadosCount
+        });
       }
     } catch (err) {
       console.error('Error al aplicar cambios desde Excel:', err);
@@ -676,13 +780,14 @@ export const ImportarExcelModal = ({
             <span
               className={`inline-block text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full border mb-1.5 ${tema.badgeSuave}`}
             >
-              Actualización Masiva · Excel / CSV
+              Migración & Actualización · Excel / CSV
             </span>
             <h2 className="text-lg sm:text-xl font-black text-slate-900">
-              Importar Lista de Precios y Productos
+              Importar Categorías, Productos y Precios
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Subí una planilla con <strong>nombre</strong> y <strong>precio</strong> (redondeo a múltiplos de $100). Toma enlaces de imagen externos sin subirlos a Firebase.
+              Crea automáticamente las categorías que no existan (por columna{' '}
+              <strong>categoria</strong> o por nombre de hoja) y redondea precios a múltiplos de $100.
             </p>
           </div>
 
@@ -699,21 +804,30 @@ export const ImportarExcelModal = ({
         <div className="p-5 sm:p-6 overflow-y-auto space-y-5 flex-1">
           {/* Zona de carga y plantilla */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-2xl p-4">
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="text-xs font-black text-slate-800">
                 {cargandoCatalogo
                   ? 'Cargando catálogo actual...'
                   : `Catálogo actual: ${productosBase.length} productos en ${categoriasBase.length} categorías`}
               </div>
               <div className="text-[11px] text-slate-500">
-                Detecta encabezados automáticamente (aunque haya filas arriba), hipervínculos de{' '}
+                Detecta encabezados automáticamente, hipervínculos de{' '}
                 <code className="font-mono">Ver imagen</code> y columnas{' '}
                 <code className="font-mono">nombre</code>,{' '}
                 <code className="font-mono">precio</code>,{' '}
-                <code className="font-mono">codigo</code>,{' '}
-                <code className="font-mono">categoria</code> y{' '}
+                <code className="font-mono">categoria</code>,{' '}
+                <code className="font-mono">codigo</code> y{' '}
                 <code className="font-mono">stock</code>.
               </div>
+              <label className="inline-flex items-center gap-2 text-[11px] font-bold text-slate-700 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={migrarTodasLasHojas}
+                  onChange={(e) => setMigrarTodasLasHojas(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded cursor-pointer"
+                />
+                Importar todas las hojas del Excel (si no hay columna categoría, usa el nombre de la hoja)
+              </label>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -755,6 +869,25 @@ export const ImportarExcelModal = ({
           {resultadoAplicado && (
             <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-800">
               {resultadoAplicado}
+            </div>
+          )}
+
+          {categoriasACrear.length > 0 && filasAnalizadas.length > 0 && (
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900">
+              <div className="font-black">
+                Se crearán {resumen.catsNuevasCount}{' '}
+                {resumen.catsNuevasCount === 1 ? 'categoría nueva' : 'categorías nuevas'} al publicar:
+              </div>
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {categoriasACrear.map((c) => (
+                  <span
+                    key={c.norm}
+                    className="px-2.5 py-0.5 rounded-full bg-white border border-emerald-200 text-[11px] font-bold text-emerald-800"
+                  >
+                    + {c.nombre}
+                  </span>
+                ))}
+              </div>
             </div>
           )}
 
@@ -854,18 +987,13 @@ export const ImportarExcelModal = ({
                 {resumen.nuevos > 0 && categoriasBase.length > 0 && (
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] font-bold text-slate-500">
-                      Categoría por defecto (nuevos):
+                      Forzar categoría (si no tiene):
                     </span>
                     <select
                       value={categoriaPorDefecto}
                       onChange={(e) => {
                         const val = e.target.value;
                         setCategoriaPorDefecto(val);
-                        setFilasAnalizadas((prev) =>
-                          prev.map((f) =>
-                            f.estado === 'nuevo' ? { ...f, categoriaId: val } : f
-                          )
-                        );
                       }}
                       className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
                     >
@@ -965,20 +1093,30 @@ export const ImportarExcelModal = ({
                             {formatearPrecio(fila.precioNuevo)}
                           </td>
                           <td className="py-2.5 px-3 whitespace-nowrap">
-                            {fila.estado === 'nuevo' && categoriasBase.length > 0 ? (
-                              <select
-                                value={fila.categoriaId || categoriaPorDefecto}
-                                onChange={(e) =>
-                                  cambiarCategoriaFilaNueva(fila.uid, e.target.value)
-                                }
-                                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-800"
-                              >
-                                {categoriasBase.map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    {c.nombre}
-                                  </option>
-                                ))}
-                              </select>
+                            {fila.estado === 'nuevo' ? (
+                              fila.esCategoriaNueva ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                  + {fila.categoriaNombre}
+                                </span>
+                              ) : categoriasBase.length > 0 ? (
+                                <select
+                                  value={fila.categoriaId || categoriaPorDefecto}
+                                  onChange={(e) =>
+                                    cambiarCategoriaFilaNueva(fila.uid, e.target.value)
+                                  }
+                                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-800"
+                                >
+                                  {categoriasBase.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.nombre}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <span className="text-slate-600">
+                                  {fila.categoriaNombre || 'General'}
+                                </span>
+                              )
                             ) : (
                               <span className="text-slate-600">
                                 {fila.categoriaNombre || '—'}
@@ -1000,6 +1138,10 @@ export const ImportarExcelModal = ({
           <span className="text-xs font-bold text-slate-600">
             {resumen.seleccionados}{' '}
             {resumen.seleccionados === 1 ? 'cambio seleccionado' : 'cambios seleccionados'}
+            {resumen.catsNuevasCount > 0 &&
+              ` · ${resumen.catsNuevasCount} ${
+                resumen.catsNuevasCount === 1 ? 'categoría nueva' : 'categorías nuevas'
+              }`}
           </span>
 
           <div className="flex items-center gap-2">
