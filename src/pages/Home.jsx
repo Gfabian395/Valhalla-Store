@@ -10,7 +10,8 @@ import {
   doc,
   getDoc,
   updateDoc,
-  deleteDoc
+  deleteDoc,
+  writeBatch
 } from 'firebase/firestore';
 import { obtenerTemaComercio } from '../utils/temasComercio';
 
@@ -20,6 +21,7 @@ const MAX_ANCHO_IMAGEN = 640;
 const CALIDAD_JPEG = 0.62;
 const LIMITE_BYTES_FIRESTORE_SEGURO = 900000;
 const CLAVES_BASE_FICHA = ['marca', 'material', 'medidas'];
+const TAMANO_LOTE_FIRESTORE = 450;
 
 const estadoInicialProducto = (categoriaSugerida = '', categoriaIdSugerida = '') => ({
   nombre: '',
@@ -298,12 +300,13 @@ export const Home = ({ vistaAdmin, storeId: storeIdProp, colorTema: colorTemaPro
   }, []);
 
   const resolverCategoriaIdProducto = (product) => {
-    if (product?.categoriaId) return product.categoriaId;
     const nombreCat = String(product?.categoria || '').trim().toLowerCase();
-    const encontrada = categoriasDocs.find(
+    const encontradaPorNombre = categoriasDocs.find(
       (c) => String(c.nombre || '').trim().toLowerCase() === nombreCat
     );
-    return encontrada?.id || '';
+    if (encontradaPorNombre?.id) return encontradaPorNombre.id;
+    if (product?.categoriaId) return product.categoriaId;
+    return '';
   };
 
   const docProductoRef = (product) => {
@@ -836,17 +839,24 @@ export const Home = ({ vistaAdmin, storeId: storeIdProp, colorTema: colorTemaPro
   };
 
   const handleProductoGuardado = (prodGuardado) => {
-    setProductos((prev) => {
-      const sinAnterior = prev.filter((p) => p.id !== productoEditandoId && p.id !== prodGuardado.id);
-      return [prodGuardado, ...sinAnterior];
-    });
-    if (prodGuardado.tipoPromo === 'relampago_contado' && !relampagoActivo) {
-      const duracionStr = comercioGuardado.duracionRelampagoHHMM || '01:00';
-      const msDuracion = parsearDuracionHHMM(duracionStr);
-      actualizarExpiracionRelampago(
-        Date.now() + (msDuracion > 0 ? msDuracion : 60 * 1000)
-      ).catch(() => {});
+    if (prodGuardado?.id) {
+      setProductos((prev) => {
+        const sinAnterior = prev.filter(
+          (p) => p.id !== productoEditandoId && p.id !== prodGuardado.id
+        );
+        return [prodGuardado, ...sinAnterior];
+      });
+      if (prodGuardado.tipoPromo === 'relampago_contado' && !relampagoActivo) {
+        const duracionStr = comercioGuardado.duracionRelampagoHHMM || '01:00';
+        const msDuracion = parsearDuracionHHMM(duracionStr);
+        actualizarExpiracionRelampago(
+          Date.now() + (msDuracion > 0 ? msDuracion : 60 * 1000)
+        ).catch(() => {});
+      }
+    } else {
+      fetchDataFromFirebase();
     }
+    setProductoEditandoId(null);
   };
 
   const handleEliminarProducto = async (productOrId) => {
@@ -871,16 +881,29 @@ export const Home = ({ vistaAdmin, storeId: storeIdProp, colorTema: colorTemaPro
       const prodsSnap = await getDocs(
         collection(db, 'comercios', storeId, 'categorias', categoriaObj.id, 'productos')
       );
-      await Promise.all(prodsSnap.docs.map((d) => deleteDoc(d.ref)));
+
+      const docs = prodsSnap.docs;
+      for (let i = 0; i < docs.length; i += TAMANO_LOTE_FIRESTORE) {
+        const batch = writeBatch(db);
+        docs.slice(i, i + TAMANO_LOTE_FIRESTORE).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
 
       await deleteDoc(doc(db, 'comercios', storeId, 'categorias', categoriaObj.id));
       setCategoriasDocs((prev) => prev.filter((c) => c.id !== categoriaObj.id));
-      setProductos((prev) => prev.filter((p) => p.categoriaId !== categoriaObj.id));
+      setProductos((prev) =>
+        prev.filter(
+          (p) =>
+            p.categoriaId !== categoriaObj.id &&
+            String(p.categoria || '').trim().toLowerCase() !==
+              String(categoriaObj.nombre || '').trim().toLowerCase()
+        )
+      );
       if (filtroCat === categoriaObj.nombre) {
         setFiltroCat('Todos');
       }
     } catch (error) {
-      console.error('Error al eliminar categoría:', error);
+      console.error('Error al eliminar categoría y sus productos:', error);
     }
   };
 
@@ -1180,7 +1203,10 @@ export const Home = ({ vistaAdmin, storeId: storeIdProp, colorTema: colorTemaPro
       {/* Modal Productos (Alta / Edición) */}
       <ProductModal
         isOpen={modalProdOpen}
-        onClose={() => setModalProdOpen(false)}
+        onClose={() => {
+          setModalProdOpen(false);
+          setProductoEditandoId(null);
+        }}
         storeId={storeId}
         categoriasDocs={categoriasDocs}
         productoEditandoId={productoEditandoId}

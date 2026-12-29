@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../services/firebase';
 import { LISTA_TEMAS_COMERCIO, obtenerTemaComercio } from '../utils/temasComercio';
+import { ImportarExcelModal } from '../components/modals/ImportarExcelModal';
 
 const MAX_CAMBIOS_ROL = 3;
 
@@ -51,6 +52,7 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
   const [mensajeEstado, setMensajeEstado] = useState('');
   const [errorEstado, setErrorEstado] = useState('');
   const [copiadoRol, setCopiadoRol] = useState('');
+  const [modalExcelOpen, setModalExcelOpen] = useState(false);
 
   // Datos bloqueados por Google Auth / Plataforma
   const duenoNombreAuth =
@@ -668,11 +670,21 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
             </div>
           </section>
 
-          {/* Tema Visual, Ofertas Relámpago y Cobros */}
+          {/* Tema Visual, Ofertas Relámpago, Cobros e Importación Excel */}
           <section className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-xs space-y-5">
-            <h2 className="text-base font-black text-slate-900">
-              Identidad Visual, Ofertas y Cobros
-            </h2>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <h2 className="text-base font-black text-slate-900">
+                Identidad Visual, Ofertas y Cobros
+              </h2>
+
+              <button
+                type="button"
+                onClick={() => setModalExcelOpen(true)}
+                className={`px-4 py-2.5 rounded-2xl text-xs font-black uppercase tracking-wider shadow cursor-pointer self-start sm:self-auto ${tema.botonPrimario}`}
+              >
+                📊 Importar / Actualizar Precios (Excel)
+              </button>
+            </div>
 
             <div className="space-y-2">
               <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
@@ -761,6 +773,20 @@ export default function Configuracion({ storeId: storeIdProp, colorTema: colorTe
           </div>
         </form>
       )}
+
+      <ImportarExcelModal
+        isOpen={modalExcelOpen}
+        onClose={() => setModalExcelOpen(false)}
+        storeId={storeId}
+        colorTema={colorTema}
+        tema={tema}
+        onImportacionCompletada={({ actualizadosCount, creadosCount }) => {
+          setErrorEstado('');
+          setMensajeEstado(
+            `Lista importada: ${actualizadosCount} precios actualizados y ${creadosCount} productos nuevos.`
+          );
+        }}
+      />
     </div>
   );
 }
