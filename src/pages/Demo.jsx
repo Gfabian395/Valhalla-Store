@@ -1,4 +1,6 @@
+// src/pages/Demo.jsx
 import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { ProductCard } from '../components/store/ProductCard';
 import { CategoryNav } from '../components/store/CategoryNav';
 import { LISTA_TEMAS_COMERCIO, obtenerTemaComercio } from '../utils/temasComercio';
@@ -7,13 +9,23 @@ import {
   guardarSesionDemo,
   crearSesionDemoInicial,
   limpiarSesionDemo,
-  generarIdDemo
+  generarIdDemo,
+  normalizarPedidoDemo,
+  aplicarModoTemaDemo
 } from '../utils/demoStore';
 
 const BANNER_POR_DEFECTO = '/StoreGladius.png';
+const CLAVE_MODO_DEMO = 'valhalla_demo_modo_v1';
 const MAX_IMAGENES_PRODUCTO = 3;
 const MAX_ANCHO_IMAGEN = 640;
 const CALIDAD_JPEG = 0.62;
+
+const ESTADOS_PEDIDO = [
+  { id: 'pendiente', label: 'Pendiente' },
+  { id: 'en_armado', label: 'En armado' },
+  { id: 'listo', label: 'Listo' },
+  { id: 'entregado', label: 'Entregado' }
+];
 
 const estadoInicialProducto = (categoriaSugerida = '') => ({
   nombre: '',
@@ -64,6 +76,13 @@ const formatearRestante = (msRestantes) => {
   ).padStart(2, '0')}`;
 };
 
+const formatearARS = (valor) =>
+  new Intl.NumberFormat('es-AR', {
+    style: 'currency',
+    currency: 'ARS',
+    maximumFractionDigits: 0
+  }).format(Number(valor) || 0);
+
 const comprimirImagenEnNavegador = (file, maxAncho = MAX_ANCHO_IMAGEN, calidad = CALIDAD_JPEG) =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -92,7 +111,9 @@ const comprimirImagenEnNavegador = (file, maxAncho = MAX_ANCHO_IMAGEN, calidad =
   });
 
 const esProductoOutlet = (p) =>
-  p.tipoPromo === 'outlet' || p.enOutlet === true || String(p.etiqueta || '').toLowerCase() === 'outlet';
+  p.tipoPromo === 'outlet' ||
+  p.enOutlet === true ||
+  String(p.etiqueta || '').toLowerCase() === 'outlet';
 
 const esProductoRelampagoMarcado = (p) =>
   p.tipoPromo === 'relampago_contado' ||
@@ -101,7 +122,19 @@ const esProductoRelampagoMarcado = (p) =>
   String(p.etiqueta || '').toLowerCase().includes('relampago') ||
   String(p.etiqueta || '').toLowerCase().includes('relámpago');
 
+const leerModoInicial = (sesion) => {
+  if (sesion?.modoTema === 'dark' || sesion?.modoTema === 'light') return sesion.modoTema;
+  try {
+    const guardado = localStorage.getItem(CLAVE_MODO_DEMO);
+    return guardado === 'light' ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+};
+
 export const Demo = () => {
+  const navigate = useNavigate();
+
   const [sesion, setSesion] = useState(() => {
     const existente = cargarSesionDemo();
     if (existente) return existente;
@@ -110,12 +143,18 @@ export const Demo = () => {
     return nueva;
   });
 
+  const [modoTema, setModoTema] = useState(() => leerModoInicial(sesion));
+  const [pestana, setPestana] = useState('panel'); // 'panel' | 'catalogo' | 'pedidos' | 'configuracion'
   const [demoExpirada, setDemoExpirada] = useState(false);
   const [ahoraMs, setAhoraMs] = useState(() => Date.now());
   const [filtroCat, setFiltroCat] = useState('Todos');
   const [busqueda, setBusqueda] = useState('');
   const [duracionRelampagoHHMM, setDuracionRelampagoHHMM] = useState('01:00');
   const [avisoStorage, setAvisoStorage] = useState('');
+  const [toast, setToast] = useState('');
+
+  // Carrito demo (para probar la vista Catálogo -> Pedidos / Armado)
+  const [carritoDemo, setCarritoDemo] = useState([]);
 
   // Modales
   const [modalBannerOpen, setModalBannerOpen] = useState(false);
@@ -124,7 +163,7 @@ export const Demo = () => {
   const [nuevaCat, setNuevaCat] = useState('');
   const [modalProdOpen, setModalProdOpen] = useState(false);
   const [productoEditandoId, setProductoEditandoId] = useState(null);
-  const [nuevoProd, setNuevoProd] = useState(() => estadoInicialProducto('Indumentaria'));
+  const [nuevoProd, setNuevoProd] = useState(() => estadoInicialProducto('Ferretería'));
 
   const [modalRelampagoProd, setModalRelampagoProd] = useState(null);
   const [precioRelampagoInput, setPrecioRelampagoInput] = useState('');
@@ -136,6 +175,31 @@ export const Demo = () => {
 
   const limpiezaRef = useRef(false);
   const tema = obtenerTemaComercio(sesion?.colorTema || 'emerald');
+  const esOscuro = modoTema === 'dark';
+
+  const mostrarToast = (msg) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 2400);
+  };
+
+  // Sincronizar clase .dark y data-theme con la versión final
+  useEffect(() => {
+    try {
+      localStorage.setItem(CLAVE_MODO_DEMO, modoTema);
+      aplicarModoTemaDemo(modoTema);
+    } catch {
+      // ignorar errores de DOM/storage
+    }
+  }, [modoTema]);
+
+  // Si el filtro activo ya no existe tras migrar categorías de la demo, volver a 'Todos'
+  useEffect(() => {
+    if (filtroCat === 'Todos') return;
+    const existe = (sesion?.categorias || []).some(
+      (c) => c.nombre.toLowerCase() === filtroCat.toLowerCase()
+    );
+    if (!existe) setFiltroCat('Todos');
+  }, [filtroCat, sesion?.categorias]);
 
   const persistir = (updater) => {
     setSesion((prev) => {
@@ -193,30 +257,40 @@ export const Demo = () => {
     const nueva = crearSesionDemoInicial();
     guardarSesionDemo(nueva);
     setSesion(nueva);
+    setModoTema(nueva.modoTema === 'light' ? 'light' : 'dark');
+    setCarritoDemo([]);
     setDemoExpirada(false);
     setFiltroCat('Todos');
     setBusqueda('');
     setAvisoStorage('');
+    mostrarToast('Demo reiniciada');
+  };
+
+  const handleCompartir = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      mostrarToast('Enlace del demo copiado');
+    } catch {
+      mostrarToast('Copiá el enlace desde la barra del navegador');
+    }
   };
 
   if (demoExpirada) {
     return (
-      <div className="max-w-xl mx-auto px-4 py-20 text-center space-y-5">
-        <div className="bg-white border-2 border-slate-200 rounded-3xl p-8 shadow-xl space-y-4">
-          <span className="inline-block text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-200">
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center px-4">
+        <div className="max-w-xl w-full bg-slate-900 border-2 border-slate-800 rounded-3xl p-8 shadow-xl text-center space-y-4">
+          <span className="inline-block text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full bg-amber-400 text-slate-950">
             Sesión Demo Finalizada
           </span>
-          <h1 className="text-2xl font-black text-slate-900">
-            Se cumplió la hora de prueba
-          </h1>
-          <p className="text-sm text-slate-600">
+          <h1 className="text-2xl font-black">Se cumplió la hora de prueba</h1>
+          <p className="text-sm text-slate-300">
             Todos los cambios temporales de esta demo fueron eliminados automáticamente. No se
             guardó nada en la base de datos oficial.
           </p>
           <button
             type="button"
             onClick={handleReiniciarDemo}
-            className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-black py-3.5 rounded-2xl text-xs uppercase tracking-wider shadow-lg cursor-pointer"
+            className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-black py-3.5 rounded-2xl text-xs uppercase tracking-wider shadow-lg cursor-pointer"
           >
             Iniciar otra Demo de 1 hora
           </button>
@@ -236,6 +310,10 @@ export const Demo = () => {
   const categoriasParaNav = [{ id: '__todos__', nombre: 'Todos' }, ...(sesion.categorias || [])];
   const categoriasEditables = (sesion.categorias || []).map((c) => c.nombre).filter(Boolean);
 
+  const pedidos = Array.isArray(sesion.pedidos) ? sesion.pedidos : [];
+  const pedidosDomicilio = pedidos.filter((p) => p.tipoEntrega === 'envio_domicilio');
+  const pedidosRetiro = pedidos.filter((p) => p.tipoEntrega === 'retiro_comercio');
+
   const handleCrearCategoria = (e) => {
     e.preventDefault();
     if (!nuevaCat.trim()) return;
@@ -245,6 +323,7 @@ export const Demo = () => {
     }));
     setNuevaCat('');
     setModalCatOpen(false);
+    mostrarToast('Categoría creada');
   };
 
   const handleEliminarCategoria = (catObj) => {
@@ -259,8 +338,9 @@ export const Demo = () => {
 
   const handleGuardarBanner = (e) => {
     e.preventDefault();
-    persistir((prev) => ({ ...prev, bannerUrl: bannerUrlInput.trim() }));
+    persistir((prev) => ({ ...prev, bannerUrl: bannerUrlInput.trim() || BANNER_POR_DEFECTO }));
     setModalBannerOpen(false);
+    mostrarToast('Banner actualizado');
   };
 
   const handleBannerArchivo = async (e) => {
@@ -278,7 +358,7 @@ export const Demo = () => {
 
   const handleAbrirNuevoProducto = () => {
     setProductoEditandoId(null);
-    const cat = filtroCat !== 'Todos' ? filtroCat : categoriasEditables[0] || '';
+    const cat = filtroCat !== 'Todos' ? filtroCat : categoriasEditables[0] || 'Ferretería';
     setNuevoProd(estadoInicialProducto(cat));
     setModalProdOpen(true);
   };
@@ -297,8 +377,12 @@ export const Demo = () => {
       nombre: product.nombre || '',
       precioOferta: precioBase,
       imagen: product.imagen || '',
-      imagenes: Array.isArray(product.imagenes) ? product.imagenes : product.imagen ? [product.imagen] : [],
-      categoria: product.categoria || categoriasEditables[0] || '',
+      imagenes: Array.isArray(product.imagenes)
+        ? product.imagenes
+        : product.imagen
+          ? [product.imagen]
+          : [],
+      categoria: product.categoria || categoriasEditables[0] || 'Ferretería',
       tipoPromo: product.tipoPromo || 'oferta',
       etiqueta: product.etiqueta || 'OFERTA',
       soloContado: Boolean(product.soloContado),
@@ -362,13 +446,12 @@ export const Demo = () => {
       }
     }
 
-    const imgs =
-      nuevoProd.imagenes?.length > 0 ? nuevoProd.imagenes : [BANNER_POR_DEFECTO];
+    const imgs = nuevoProd.imagenes?.length > 0 ? nuevoProd.imagenes : [BANNER_POR_DEFECTO];
 
     const payload = {
       id: productoEditandoId || generarIdDemo('prod'),
       nombre: nuevoProd.nombre.trim(),
-      categoria: nuevoProd.categoria || categoriasEditables[0] || 'General',
+      categoria: nuevoProd.categoria || categoriasEditables[0] || 'Ferretería',
       precioAnterior: 0,
       precioOferta: precioBase,
       precioPorTalle,
@@ -384,8 +467,8 @@ export const Demo = () => {
         nuevoProd.tipoPromo === 'relampago_contado'
           ? 'RELÁMPAGO · CONTADO'
           : nuevoProd.tipoPromo === 'outlet'
-          ? 'OUTLET'
-          : 'OFERTA',
+            ? 'OUTLET'
+            : 'OFERTA',
       precioRelampago:
         nuevoProd.tipoPromo === 'relampago_contado' ? Number(nuevoProd.precioRelampago) || 0 : null,
       precioOutlet: nuevoProd.tipoPromo === 'outlet' ? Number(nuevoProd.precioOutlet) || 0 : null,
@@ -407,6 +490,7 @@ export const Demo = () => {
 
     setModalProdOpen(false);
     setProductoEditandoId(null);
+    mostrarToast(productoEditandoId ? 'Producto actualizado' : 'Producto agregado');
   };
 
   const handleEliminarProducto = (product) => {
@@ -423,7 +507,14 @@ export const Demo = () => {
         ...prev,
         productos: prev.productos.map((p) =>
           p.id === product.id
-            ? { ...p, tipoPromo: 'oferta', enOutlet: false, precioOutlet: null, motivoOutlet: '', etiqueta: 'OFERTA' }
+            ? {
+                ...p,
+                tipoPromo: 'oferta',
+                enOutlet: false,
+                precioOutlet: null,
+                motivoOutlet: '',
+                etiqueta: 'OFERTA'
+              }
             : p
         )
       }));
@@ -463,7 +554,14 @@ export const Demo = () => {
         ...prev,
         productos: prev.productos.map((p) =>
           p.id === product.id
-            ? { ...p, tipoPromo: 'oferta', enRelampago: false, soloContado: false, precioRelampago: null, etiqueta: 'OFERTA' }
+            ? {
+                ...p,
+                tipoPromo: 'oferta',
+                enRelampago: false,
+                soloContado: false,
+                precioRelampago: null,
+                etiqueta: 'OFERTA'
+              }
             : p
         )
       }));
@@ -505,9 +603,75 @@ export const Demo = () => {
       ...prev,
       productos: prev.productos.map((p) =>
         p.id === product.id
-          ? { ...p, disponibilidad: siguiente ? 'por_pedido' : 'normal', stock: siguiente ? null : p.stock }
+          ? {
+              ...p,
+              disponibilidad: siguiente ? 'por_pedido' : 'normal',
+              stock: siguiente ? null : p.stock
+            }
           : p
       )
+    }));
+  };
+
+  const handleAgregarCarritoDemo = (product) => {
+    const precio =
+      relampagoActivo && esProductoRelampagoMarcado(product) && product.precioRelampago
+        ? product.precioRelampago
+        : esProductoOutlet(product) && product.precioOutlet
+          ? product.precioOutlet
+          : product.precioOferta || 0;
+
+    setCarritoDemo((prev) => {
+      const idx = prev.findIndex((i) => i.productoId === product.id);
+      if (idx >= 0) {
+        const copia = [...prev];
+        copia[idx] = { ...copia[idx], cantidad: copia[idx].cantidad + 1 };
+        return copia;
+      }
+      return [
+        ...prev,
+        {
+          id: generarIdDemo('item'),
+          productoId: product.id,
+          nombre: product.nombre,
+          talle: product.talles?.[0] || null,
+          cantidad: 1,
+          precioUnitario: Number(precio) || 0,
+          soloContado: Boolean(product.soloContado)
+        }
+      ];
+    });
+    mostrarToast(`Agregado: ${product.nombre}`);
+  };
+
+  const handleCrearPedidoDemo = (tipoEntrega) => {
+    if (carritoDemo.length === 0) return;
+    const nuevo = normalizarPedidoDemo({
+      codigo: `DEMO-${Math.floor(1000 + Math.random() * 9000)}`,
+      cliente: {
+        nombre: 'Cliente Demo',
+        telefono: '1155550199',
+        direccion: tipoEntrega === 'envio_domicilio' ? 'Av. Mitre 1450, Bernal Oeste' : ''
+      },
+      tipoEntrega,
+      estado: 'pendiente',
+      metodoPago: 'Efectivo / Transferencia',
+      items: carritoDemo,
+      notas: 'Generado desde Catálogo Demo'
+    });
+    persistir((prev) => ({
+      ...prev,
+      pedidos: [nuevo, ...(prev.pedidos || [])]
+    }));
+    setCarritoDemo([]);
+    setPestana('pedidos');
+    mostrarToast(`Pedido ${nuevo.codigo} enviado a Armado`);
+  };
+
+  const handleCambiarEstadoPedido = (pedidoId, estado) => {
+    persistir((prev) => ({
+      ...prev,
+      pedidos: (prev.pedidos || []).map((p) => (p.id === pedidoId ? { ...p, estado } : p))
     }));
   };
 
@@ -515,7 +679,9 @@ export const Demo = () => {
     const okCat =
       filtroCat === 'Todos' || p.categoria?.toLowerCase() === filtroCat.toLowerCase();
     const okBusq =
-      !busqueda.trim() || p.nombre?.toLowerCase().includes(busqueda.trim().toLowerCase());
+      !busqueda.trim() ||
+      p.nombre?.toLowerCase().includes(busqueda.trim().toLowerCase()) ||
+      (p.codigo || '').toLowerCase().includes(busqueda.trim().toLowerCase());
     return okCat && okBusq;
   });
 
@@ -525,228 +691,488 @@ export const Demo = () => {
   const productosOutlet = filtrados.filter((p) => esProductoOutlet(p));
   const tallesForm = nuevoProd.usaTalles ? parsearTallesTexto(nuevoProd.tallesInput) : [];
 
+  const shellClass = esOscuro
+    ? 'min-h-screen bg-slate-950 text-slate-100 transition-colors'
+    : 'min-h-screen bg-slate-50 text-slate-900 transition-colors';
+
+  const headerClass = esOscuro
+    ? 'sticky top-0 z-40 bg-slate-900/95 border-b border-slate-800 backdrop-blur'
+    : 'sticky top-0 z-40 bg-white/95 border-b border-slate-200 backdrop-blur';
+
+  const cardClass = esOscuro
+    ? 'bg-slate-900 border-slate-800 text-slate-100'
+    : 'bg-white border-slate-200 text-slate-900';
+
+  const inputClass = esOscuro
+    ? 'w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-2xl px-4 py-2.5 text-sm outline-none'
+    : 'w-full bg-slate-50 border border-slate-200 text-slate-900 rounded-2xl px-4 py-2.5 text-sm outline-none';
+
   return (
-    <div className="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-6 space-y-6">
-      {/* Barra superior informativa de la Demo */}
-      <div className="bg-slate-900 text-white rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-lg">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="bg-amber-400 text-slate-950 font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full text-[10px]">
-            Modo Demo
-          </span>
-          <span className="font-bold">
-            Todo lo que hagas es temporal y no se guarda en Firebase.
-          </span>
-          <span className="font-mono font-black text-amber-300">
-            Expira en: {tiempoDemoRestante}
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={handleReiniciarDemo}
-          className="bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl px-3 py-1.5 text-[11px] font-black uppercase tracking-wider cursor-pointer shrink-0"
-        >
-          Reiniciar demo
-        </button>
-      </div>
-
-      {avisoStorage && (
-        <p className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-2xl px-4 py-2.5">
-          {avisoStorage}
-        </p>
-      )}
-
-      {/* Banner */}
-      <section className="relative w-full h-36 sm:h-52 md:h-60 rounded-3xl overflow-hidden bg-slate-900 border border-slate-200">
-        <img
-          src={sesion.bannerUrl || BANNER_POR_DEFECTO}
-          alt="Banner Demo"
-          className="w-full h-full object-cover object-center"
-        />
-        <div className="absolute inset-0 bg-linear-to-t from-slate-950/70 via-slate-950/20 to-transparent flex items-end justify-between p-4 sm:p-6">
-          <div>
-            <span className={`text-[10px] font-black uppercase tracking-widest block ${tema.subtituloBanner}`}>
-              Tienda de Prueba (1 hora)
-            </span>
-            <h1 className="text-xl sm:text-3xl font-black text-white">
-              {sesion.nombreComercio}
-            </h1>
+    <div className={shellClass}>
+      <header className={headerClass}>
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 h-16 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={sesion.bannerUrl || BANNER_POR_DEFECTO}
+              alt="Valhalla Store"
+              className="w-9 h-9 rounded-full object-cover border border-slate-700 shrink-0"
+            />
+            <div className="leading-tight truncate">
+              <div className={`text-sm font-black truncate ${tema.textoDestacado || 'text-amber-400'}`}>
+                {sesion.nombreComercio || 'Valhalla Store'}
+              </div>
+              <div className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                DEMO · {tiempoDemoRestante}
+              </div>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setBannerUrlInput(sesion.bannerUrl || '');
-              setModalBannerOpen(true);
-            }}
-            className="bg-white text-slate-900 font-black px-3.5 py-2 rounded-2xl text-[11px] uppercase tracking-wider shadow cursor-pointer"
-          >
-            Cambiar Banner
-          </button>
-        </div>
-      </section>
 
-      {/* Categorías */}
-      <CategoryNav
-        categorias={categoriasParaNav}
-        categoriaSeleccionada={filtroCat}
-        onSelectCategoria={setFiltroCat}
-        onAddCategory={() => setModalCatOpen(true)}
-        onDeleteCategory={handleEliminarCategoria}
-        vistaAdmin={true}
-        tema={tema}
-      />
+          <nav className="hidden md:flex items-center gap-1.5">
+            {[
+              { id: 'panel', label: 'PANEL' },
+              { id: 'catalogo', label: 'CATÁLOGO' },
+              { id: 'pedidos', label: `PEDIDOS (${pedidos.length})` },
+              { id: 'configuracion', label: 'CONFIGURACIÓN' }
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setPestana(tab.id)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-black uppercase cursor-pointer transition ${
+                  pestana === tab.id
+                    ? tema.botonPrimario
+                    : esOscuro
+                      ? 'text-slate-300 hover:bg-slate-800'
+                      : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </nav>
 
-      {/* Buscador */}
-      <div className="bg-white border border-slate-200 rounded-3xl p-3.5 shadow-xs">
-        <input
-          type="text"
-          value={busqueda}
-          onChange={(e) => setBusqueda(e.target.value)}
-          placeholder="Buscar producto en la tienda demo..."
-          className={`w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-xs sm:text-sm outline-none ${tema.inputFoco}`}
-        />
-      </div>
-
-      {/* Panel admin demo */}
-      <div className={`bg-white border-2 ${tema.bordeDestacado} rounded-3xl p-4 sm:p-5 space-y-4 shadow-md`}>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-black text-slate-900">
-              Gestión de Catálogo Demo ({filtroCat})
-            </h2>
-            <p className="text-xs text-slate-500">
-              Probá agregar categorías, productos con talles, Outlet y Relámpago.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleAbrirNuevoProducto}
-            disabled={categoriasEditables.length === 0}
-            className={`font-black px-5 py-3 rounded-2xl text-xs uppercase tracking-wider cursor-pointer ${
-              categoriasEditables.length === 0
-                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                : tema.botonPrimario
-            }`}
-          >
-            + Agregar Producto
-          </button>
-        </div>
-
-        {/* Temas */}
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
-          <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 mr-1">
-            Tema:
-          </span>
-          {LISTA_TEMAS_COMERCIO.map((t) => (
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
-              key={t.id}
               type="button"
-              onClick={() => persistir((prev) => ({ ...prev, colorTema: t.id }))}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-black border cursor-pointer ${
-                tema.id === t.id
-                  ? `bg-slate-900 text-white border-slate-900 ring-2 ${t.anilloActivo}`
-                  : 'bg-slate-50 text-slate-700 border-slate-200'
+              onClick={() => {
+                const sig = esOscuro ? 'light' : 'dark';
+                setModoTema(sig);
+                persistir((prev) => ({ ...prev, modoTema: sig }));
+              }}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-black cursor-pointer ${
+                esOscuro
+                  ? 'bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700'
+                  : 'bg-slate-100 border-slate-300 text-slate-800 hover:bg-slate-200'
               }`}
             >
-              <span className={`w-3 h-3 rounded-full ${t.swatchClass}`}></span>
-              {t.nombre}
+              {esOscuro ? 'CLARO' : 'OSCURO'}
+            </button>
+            <button
+              type="button"
+              onClick={handleCompartir}
+              className="hidden sm:inline-flex px-3 py-1.5 rounded-xl bg-slate-200 hover:bg-white text-slate-900 text-xs font-black cursor-pointer"
+            >
+              COMPARTIR
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="px-3 py-1.5 rounded-xl bg-rose-600/20 border border-rose-500/40 text-rose-400 hover:bg-rose-600/30 text-xs font-black cursor-pointer"
+            >
+              SALIR
+            </button>
+          </div>
+        </div>
+
+        <div className="md:hidden flex items-center justify-around border-t border-slate-800/50 px-2 py-2 gap-1">
+          {[
+            { id: 'panel', label: 'Panel' },
+            { id: 'catalogo', label: 'Catálogo' },
+            { id: 'pedidos', label: `Pedidos (${pedidos.length})` },
+            { id: 'configuracion', label: 'Config.' }
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setPestana(tab.id)}
+              className={`flex-1 py-1.5 rounded-lg text-[11px] font-black cursor-pointer ${
+                pestana === tab.id ? tema.botonPrimario : 'text-slate-400'
+              }`}
+            >
+              {tab.label}
             </button>
           ))}
         </div>
+      </header>
+
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 border border-slate-700 text-white text-xs font-black px-4 py-2.5 rounded-xl shadow-xl">
+          {toast}
+        </div>
+      )}
+
+      <div className="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-6 space-y-6">
+        <div className="bg-slate-900 text-white rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-lg border border-slate-800">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="bg-amber-400 text-slate-950 font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full text-[10px]">
+              Modo Demo
+            </span>
+            <span className="font-bold">
+              Todo lo que hagas es temporal y no se guarda en Firebase.
+            </span>
+            <span className="font-mono font-black text-amber-300">
+              Expira en: {tiempoDemoRestante}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleReiniciarDemo}
+            className="bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl px-3 py-1.5 text-[11px] font-black uppercase tracking-wider cursor-pointer shrink-0"
+          >
+            Reiniciar demo
+          </button>
+        </div>
+
+        {avisoStorage && (
+          <p className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-2xl px-4 py-2.5">
+            {avisoStorage}
+          </p>
+        )}
+
+        {(pestana === 'panel' || pestana === 'catalogo') && (
+          <>
+            <section className="relative w-full h-36 sm:h-52 md:h-60 rounded-3xl overflow-hidden bg-slate-900 border border-slate-800">
+              <img
+                src={sesion.bannerUrl || BANNER_POR_DEFECTO}
+                alt="Banner Demo"
+                className="w-full h-full object-cover object-center"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/25 to-transparent flex items-end justify-between p-4 sm:p-6">
+                <div>
+                  <span className={`text-[10px] font-black uppercase tracking-widest block ${tema.subtituloBanner}`}>
+                    {pestana === 'catalogo' ? 'Vista Cliente (QR)' : 'Tienda de Prueba (1 hora)'}
+                  </span>
+                  <h1 className="text-xl sm:text-3xl font-black text-white">
+                    {sesion.nombreComercio}
+                  </h1>
+                </div>
+                {pestana === 'panel' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBannerUrlInput(sesion.bannerUrl || '');
+                      setModalBannerOpen(true);
+                    }}
+                    className="bg-white text-slate-900 font-black px-3.5 py-2 rounded-2xl text-[11px] uppercase tracking-wider shadow cursor-pointer"
+                  >
+                    Cambiar Banner
+                  </button>
+                )}
+              </div>
+            </section>
+
+            <CategoryNav
+              categorias={categoriasParaNav}
+              categoriaSeleccionada={filtroCat}
+              onSelectCategoria={setFiltroCat}
+              onAddCategory={() => setModalCatOpen(true)}
+              onDeleteCategory={handleEliminarCategoria}
+              vistaAdmin={pestana === 'panel'}
+              tema={tema}
+            />
+
+            <div className={`border rounded-3xl p-3.5 shadow-xs ${cardClass}`}>
+              <input
+                type="text"
+                value={busqueda}
+                onChange={(e) => setBusqueda(e.target.value)}
+                placeholder="Buscar producto en la tienda demo (nombre, rubro o código)..."
+                className={inputClass}
+              />
+            </div>
+
+            {pestana === 'panel' && (
+              <div className={`border-2 ${tema.bordeDestacado} rounded-3xl p-4 sm:p-5 space-y-4 shadow-md ${cardClass}`}>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-black">
+                      Gestión de Catálogo Demo ({filtroCat})
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      Probá agregar categorías, productos con variantes, Outlet y Relámpago.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAbrirNuevoProducto}
+                    disabled={categoriasEditables.length === 0}
+                    className={`font-black px-5 py-3 rounded-2xl text-xs uppercase tracking-wider cursor-pointer ${
+                      categoriasEditables.length === 0
+                        ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
+                        : tema.botonPrimario
+                    }`}
+                  >
+                    + Agregar Producto
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {pestana === 'catalogo' && carritoDemo.length > 0 && (
+              <div className={`border-2 ${tema.bordeDestacado} rounded-3xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${cardClass}`}>
+                <div className="text-sm font-bold">
+                  Carrito demo: {carritoDemo.reduce((a, i) => a + i.cantidad, 0)} ítems ·{' '}
+                  <span className={tema.textoDestacado || 'text-amber-400'}>
+                    {formatearARS(carritoDemo.reduce((a, i) => a + i.cantidad * i.precioUnitario, 0))}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleCrearPedidoDemo('envio_domicilio')}
+                    className={`px-4 py-2 rounded-xl text-xs font-black cursor-pointer ${tema.botonPrimario}`}
+                  >
+                    Enviar a Armado (Domicilio)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCrearPedidoDemo('retiro_comercio')}
+                    className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-black cursor-pointer"
+                  >
+                    Enviar a Armado (Retiro)
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {relampagoActivo && productosRelampago.length > 0 && (
+              <section className="bg-orange-950/30 border-2 border-orange-500/50 rounded-3xl p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="bg-orange-600 text-white text-xs font-black px-3 py-1 rounded-full uppercase">
+                    🔥 Oferta Relámpago · Solo de Contado
+                  </span>
+                  <span className="font-mono text-xs font-black bg-slate-900 text-orange-300 px-3 py-1 rounded-xl">
+                    Termina en: {tiempoRelampagoRestante}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                  {productosRelampago.map((product) => (
+                    <ProductCard
+                      key={`rel-${product.id}`}
+                      product={product}
+                      vistaAdmin={pestana === 'panel'}
+                      relampagoActivo={relampagoActivo}
+                      modoSeccion="relampago"
+                      tema={tema}
+                      onEditProduct={handleEditarProducto}
+                      onDeleteProduct={handleEliminarProducto}
+                      onToggleOutlet={handleToggleOutlet}
+                      onToggleRelampago={handleToggleRelampago}
+                      onTogglePorPedido={handleTogglePorPedido}
+                      onAddToCart={handleAgregarCarritoDemo}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {productosOutlet.length > 0 && (
+              <section className={`border-2 rounded-3xl p-4 sm:p-5 space-y-4 ${cardClass}`}>
+                <h2 className="text-sm font-black uppercase tracking-wider">🏷️ Outlet</h2>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                  {productosOutlet.map((product) => (
+                    <ProductCard
+                      key={`out-${product.id}`}
+                      product={product}
+                      vistaAdmin={pestana === 'panel'}
+                      relampagoActivo={relampagoActivo}
+                      modoSeccion="outlet"
+                      tema={tema}
+                      onEditProduct={handleEditarProducto}
+                      onDeleteProduct={handleEliminarProducto}
+                      onToggleOutlet={handleToggleOutlet}
+                      onToggleRelampago={handleToggleRelampago}
+                      onTogglePorPedido={handleTogglePorPedido}
+                      onAddToCart={handleAgregarCarritoDemo}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <section className="space-y-4">
+              <h2 className="text-sm font-black uppercase tracking-wider">
+                {filtroCat === 'Todos' ? 'Todos los Productos' : `Categoría: ${filtroCat}`}
+              </h2>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                {filtrados.map((product) => (
+                  <ProductCard
+                    key={product.id}
+                    product={product}
+                    vistaAdmin={pestana === 'panel'}
+                    relampagoActivo={relampagoActivo}
+                    modoSeccion="general"
+                    tema={tema}
+                    onEditProduct={handleEditarProducto}
+                    onDeleteProduct={handleEliminarProducto}
+                    onToggleOutlet={handleToggleOutlet}
+                    onToggleRelampago={handleToggleRelampago}
+                    onTogglePorPedido={handleTogglePorPedido}
+                    onAddToCart={handleAgregarCarritoDemo}
+                  />
+                ))}
+              </div>
+            </section>
+          </>
+        )}
+
+        {pestana === 'pedidos' && (
+          <section className="space-y-4">
+            <h2 className="text-xl font-black">Armado de pedidos (vista unificada)</h2>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="space-y-3">
+                <div className={`border rounded-2xl p-3 font-black text-sm ${cardClass}`}>
+                  Envíos a domicilio ({pedidosDomicilio.length})
+                </div>
+                {pedidosDomicilio.map((ped) => (
+                  <article key={ped.id} className={`border rounded-2xl p-4 space-y-3 ${cardClass}`}>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="font-black text-sm">{ped.codigo}</div>
+                        <div className="text-xs font-bold">{ped.cliente?.nombre}</div>
+                        <div className="text-[11px] text-slate-400">{ped.cliente?.direccion}</div>
+                      </div>
+                      <div className="font-black text-sm">{formatearARS(ped.total)}</div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ESTADOS_PEDIDO.map((est) => (
+                        <button
+                          key={est.id}
+                          type="button"
+                          onClick={() => handleCambiarEstadoPedido(ped.id, est.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                            ped.estado === est.id
+                              ? tema.botonPrimario
+                              : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {est.label}
+                        </button>
+                      ))}
+                    </div>
+                  </article>
+                ))}
+              </div>
+
+              <div className="space-y-3">
+                <div className={`border rounded-2xl p-3 font-black text-sm ${cardClass}`}>
+                  Retiros en comercio ({pedidosRetiro.length})
+                </div>
+                {pedidosRetiro.map((ped) => (
+                  <article key={ped.id} className={`border rounded-2xl p-4 space-y-3 ${cardClass}`}>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="font-black text-sm">{ped.codigo}</div>
+                        <div className="text-xs font-bold">{ped.cliente?.nombre}</div>
+                        <div className="text-[11px] text-slate-400">Retira por mostrador</div>
+                      </div>
+                      <div className="font-black text-sm">{formatearARS(ped.total)}</div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ESTADOS_PEDIDO.map((est) => (
+                        <button
+                          key={est.id}
+                          type="button"
+                          onClick={() => handleCambiarEstadoPedido(ped.id, est.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                            ped.estado === est.id
+                              ? tema.botonPrimario
+                              : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {est.label}
+                        </button>
+                      ))}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {pestana === 'configuracion' && (
+          <section className={`max-w-3xl border rounded-3xl p-6 space-y-5 ${cardClass}`}>
+            <h2 className="text-xl font-black">Configuración del comercio (Demo)</h2>
+            <div>
+              <label className="block text-xs font-bold text-slate-400 mb-1">
+                Nombre del comercio
+              </label>
+              <input
+                type="text"
+                value={sesion.nombreComercio || ''}
+                onChange={(e) =>
+                  persistir((prev) => ({ ...prev, nombreComercio: e.target.value }))
+                }
+                className={inputClass}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-slate-400">Color de tema</div>
+              <div className="flex flex-wrap gap-2">
+                {LISTA_TEMAS_COMERCIO.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => persistir((prev) => ({ ...prev, colorTema: t.id }))}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black border cursor-pointer ${
+                      tema.id === t.id
+                        ? `bg-slate-900 text-white border-slate-700 ring-2 ${t.anilloActivo}`
+                        : 'bg-slate-800/60 text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    <span className={`w-3 h-3 rounded-full ${t.swatchClass}`} />
+                    {t.nombre}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-4 border-t border-slate-800">
+              <div>
+                <div className="text-sm font-bold">Modo claro / oscuro</div>
+                <div className="text-xs text-slate-400">
+                  Aplica en toda la tienda demo y se guarda localmente.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const sig = esOscuro ? 'light' : 'dark';
+                  setModoTema(sig);
+                  persistir((prev) => ({ ...prev, modoTema: sig }));
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-black uppercase cursor-pointer ${tema.botonPrimario}`}
+              >
+                {esOscuro ? 'Cambiar a Claro' : 'Cambiar a Oscuro'}
+              </button>
+            </div>
+          </section>
+        )}
       </div>
 
-      {/* Oferta Relámpago */}
-      {relampagoActivo && productosRelampago.length > 0 && (
-        <section className="bg-orange-50/70 border-2 border-orange-300 rounded-3xl p-4 sm:p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="bg-orange-600 text-white text-xs font-black px-3 py-1 rounded-full uppercase">
-              🔥 Oferta Relámpago · Solo de Contado
-            </span>
-            <span className="font-mono text-xs font-black bg-slate-900 text-orange-300 px-3 py-1 rounded-xl">
-              Termina en: {tiempoRelampagoRestante}
-            </span>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-            {productosRelampago.map((product) => (
-              <ProductCard
-                key={`rel-${product.id}`}
-                product={product}
-                vistaAdmin={true}
-                relampagoActivo={relampagoActivo}
-                modoSeccion="relampago"
-                tema={tema}
-                onEditProduct={handleEditarProducto}
-                onDeleteProduct={handleEliminarProducto}
-                onToggleOutlet={handleToggleOutlet}
-                onToggleRelampago={handleToggleRelampago}
-                onTogglePorPedido={handleTogglePorPedido}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Outlet */}
-      {productosOutlet.length > 0 && (
-        <section className="bg-white border-2 border-slate-200 rounded-3xl p-4 sm:p-5 space-y-4">
-          <h2 className="text-sm font-black uppercase tracking-wider text-slate-900">
-            🏷️ Outlet
-          </h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-            {productosOutlet.map((product) => (
-              <ProductCard
-                key={`out-${product.id}`}
-                product={product}
-                vistaAdmin={true}
-                relampagoActivo={relampagoActivo}
-                modoSeccion="outlet"
-                tema={tema}
-                onEditProduct={handleEditarProducto}
-                onDeleteProduct={handleEliminarProducto}
-                onToggleOutlet={handleToggleOutlet}
-                onToggleRelampago={handleToggleRelampago}
-                onTogglePorPedido={handleTogglePorPedido}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Catálogo General */}
-      <section className="space-y-4">
-        <h2 className="text-sm font-black uppercase tracking-wider text-slate-900">
-          {filtroCat === 'Todos' ? 'Todos los Productos' : `Categoría: ${filtroCat}`}
-        </h2>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          {filtrados.map((product) => (
-            <ProductCard
-              key={product.id}
-              product={product}
-              vistaAdmin={true}
-              relampagoActivo={relampagoActivo}
-              modoSeccion="general"
-              tema={tema}
-              onEditProduct={handleEditarProducto}
-              onDeleteProduct={handleEliminarProducto}
-              onToggleOutlet={handleToggleOutlet}
-              onToggleRelampago={handleToggleRelampago}
-              onTogglePorPedido={handleTogglePorPedido}
-            />
-          ))}
-        </div>
-      </section>
-
-      {/* Modal Banner */}
       {modalBannerOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl relative space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className={`rounded-3xl max-w-md w-full p-6 shadow-2xl relative space-y-4 border ${cardClass}`}>
             <button
               type="button"
               onClick={() => setModalBannerOpen(false)}
-              className="absolute top-4 right-4 bg-slate-100 w-8 h-8 rounded-full font-bold cursor-pointer"
+              className="absolute top-4 right-4 bg-slate-800 text-white w-8 h-8 rounded-full font-bold cursor-pointer"
             >
               ✕
             </button>
-            <h3 className="text-lg font-black text-slate-900">Cambiar Banner (Demo)</h3>
+            <h3 className="text-lg font-black">Cambiar Banner (Demo)</h3>
             <form onSubmit={handleGuardarBanner} className="space-y-3 text-xs font-bold">
               <input type="file" accept="image/*" onChange={handleBannerArchivo} className="w-full" />
               <input
@@ -754,7 +1180,7 @@ export const Demo = () => {
                 value={bannerUrlInput}
                 onChange={(e) => setBannerUrlInput(e.target.value)}
                 placeholder="O pegá una URL de imagen..."
-                className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-sm font-normal"
+                className={inputClass}
               />
               <button
                 type="submit"
@@ -767,18 +1193,17 @@ export const Demo = () => {
         </div>
       )}
 
-      {/* Modal Nueva Categoría */}
       {modalCatOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl relative space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className={`rounded-3xl max-w-sm w-full p-6 shadow-2xl relative space-y-4 border ${cardClass}`}>
             <button
               type="button"
               onClick={() => setModalCatOpen(false)}
-              className="absolute top-4 right-4 bg-slate-100 w-8 h-8 rounded-full font-bold cursor-pointer"
+              className="absolute top-4 right-4 bg-slate-800 text-white w-8 h-8 rounded-full font-bold cursor-pointer"
             >
               ✕
             </button>
-            <h3 className="text-lg font-black text-slate-900">Nueva Categoría (Demo)</h3>
+            <h3 className="text-lg font-black">Nueva Categoría (Demo)</h3>
             <form onSubmit={handleCrearCategoria} className="space-y-3">
               <input
                 type="text"
@@ -786,7 +1211,7 @@ export const Demo = () => {
                 value={nuevaCat}
                 onChange={(e) => setNuevaCat(e.target.value)}
                 placeholder="Ej: Bebidas, Deportes..."
-                className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm"
+                className={inputClass}
               />
               <button
                 type="submit"
@@ -799,207 +1224,267 @@ export const Demo = () => {
         </div>
       )}
 
-      {/* Modal Producto */}
       {modalProdOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl relative max-h-[90vh] overflow-y-auto space-y-3">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className={`rounded-3xl max-w-md w-full p-6 shadow-2xl relative max-h-[90vh] overflow-y-auto space-y-3 border ${cardClass}`}>
             <button
               type="button"
               onClick={() => setModalProdOpen(false)}
-              className="absolute top-4 right-4 bg-slate-100 w-8 h-8 rounded-full font-bold cursor-pointer"
+              className="absolute top-4 right-4 bg-slate-800 text-white w-8 h-8 rounded-full font-bold cursor-pointer"
             >
               ✕
             </button>
-            <h3 className="text-lg font-black text-slate-900">
+            <h3 className="text-lg font-black">
               {productoEditandoId ? 'Editar Producto (Demo)' : 'Nuevo Producto (Demo)'}
             </h3>
-            <form onSubmit={handleGuardarProducto} className="space-y-3 text-xs font-bold text-slate-600">
+            <form onSubmit={handleGuardarProducto} className="space-y-3 text-xs font-bold">
               <select
                 required
                 value={nuevoProd.categoria}
                 onChange={(e) => setNuevoProd({ ...nuevoProd, categoria: e.target.value })}
-                className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-sm font-normal"
+                className={inputClass}
               >
                 {categoriasEditables.map((c) => (
-                  <option key={c} value={c}>{c}</option>
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
                 ))}
               </select>
+
               <input
                 type="text"
                 required
                 value={nuevoProd.nombre}
                 onChange={(e) => setNuevoProd({ ...nuevoProd, nombre: e.target.value })}
                 placeholder="Nombre del producto"
-                className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-sm font-normal"
+                className={inputClass}
               />
-              <input
-                type="number"
-                required
-                value={nuevoProd.precioOferta}
-                onChange={(e) => setNuevoProd({ ...nuevoProd, precioOferta: e.target.value })}
-                placeholder="Precio base ($)"
-                className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-sm font-normal"
-              />
-              <select
-                value={nuevoProd.disponibilidad}
-                onChange={(e) => setNuevoProd({ ...nuevoProd, disponibilidad: e.target.value })}
-                className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-sm font-normal"
-              >
-                <option value="normal">Disponible (sin stock)</option>
-                <option value="con_stock">Control de Stock numérico</option>
-                <option value="por_pedido">Por Pedido</option>
-              </select>
+
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  required
+                  min="0"
+                  value={nuevoProd.precioOferta}
+                  onChange={(e) => setNuevoProd({ ...nuevoProd, precioOferta: e.target.value })}
+                  placeholder="Precio oferta (ARS)"
+                  className={inputClass}
+                />
+                <select
+                  value={nuevoProd.disponibilidad}
+                  onChange={(e) => setNuevoProd({ ...nuevoProd, disponibilidad: e.target.value })}
+                  className={inputClass}
+                >
+                  <option value="normal">Normal</option>
+                  <option value="con_stock">Con stock</option>
+                  <option value="por_pedido">Por pedido</option>
+                </select>
+              </div>
+
               {nuevoProd.disponibilidad === 'con_stock' && !nuevoProd.usaTalles && (
                 <input
                   type="number"
                   min="0"
-                  max="999"
                   value={nuevoProd.stock}
                   onChange={(e) => setNuevoProd({ ...nuevoProd, stock: e.target.value })}
-                  placeholder="Stock (ej: 10)"
-                  className="w-24 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-center font-black"
+                  placeholder="Stock disponible"
+                  className={inputClass}
                 />
               )}
+
+              {nuevoProd.disponibilidad === 'por_pedido' && (
+                <input
+                  type="text"
+                  value={nuevoProd.demoraPedido}
+                  onChange={(e) => setNuevoProd({ ...nuevoProd, demoraPedido: e.target.value })}
+                  placeholder="Demora estimada (ej: 48 hs)"
+                  className={inputClass}
+                />
+              )}
+
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={nuevoProd.usaTalles}
                   onChange={(e) => setNuevoProd({ ...nuevoProd, usaTalles: e.target.checked })}
                 />
-                <span>¿Vende con talles?</span>
+                <span>Usar talles / variantes con stock y precio propio</span>
               </label>
+
               {nuevoProd.usaTalles && (
                 <div className="space-y-2">
                   <input
                     type="text"
                     value={nuevoProd.tallesInput}
                     onChange={(e) => setNuevoProd({ ...nuevoProd, tallesInput: e.target.value })}
-                    placeholder="S, M, L, XL"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-normal"
+                    placeholder="Variantes separadas por coma (ej: 38, 40, 42 o Simple, Doble)"
+                    className={inputClass}
                   />
-                  {tallesForm.map((t) => (
-                    <div key={t} className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
-                      <span className="min-w-12 font-black">{t}</span>
-                      <input
-                        type="number"
-                        max="999999"
-                        value={nuevoProd.precioPorTalle?.[t] ?? ''}
-                        onChange={(e) =>
-                          setNuevoProd((prev) => ({
-                            ...prev,
-                            precioPorTalle: { ...(prev.precioPorTalle || {}), [t]: e.target.value }
-                          }))
-                        }
-                        placeholder="Precio ($)"
-                        className="flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs"
-                      />
-                      {nuevoProd.disponibilidad === 'con_stock' && (
-                        <input
-                          type="number"
-                          min="0"
-                          max="999"
-                          value={nuevoProd.stockPorTalle?.[t] ?? ''}
-                          onChange={(e) =>
-                            setNuevoProd((prev) => ({
-                              ...prev,
-                              stockPorTalle: { ...(prev.stockPorTalle || {}), [t]: e.target.value }
-                            }))
-                          }
-                          placeholder="0"
-                          className="w-14 shrink-0 bg-white border border-slate-200 rounded-lg px-1 py-1 text-xs text-center"
-                        />
-                      )}
+                  {tallesForm.length > 0 && (
+                    <div className="grid grid-cols-2 gap-2">
+                      {tallesForm.map((t) => (
+                        <div key={t} className="bg-slate-800/60 p-2 rounded-xl space-y-1">
+                          <div className="text-[10px] uppercase">{t}</div>
+                          <input
+                            type="number"
+                            min="0"
+                            value={nuevoProd.stockPorTalle?.[t] ?? ''}
+                            onChange={(e) =>
+                              setNuevoProd((prev) => ({
+                                ...prev,
+                                stockPorTalle: { ...(prev.stockPorTalle || {}), [t]: e.target.value }
+                              }))
+                            }
+                            placeholder="Stock"
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs"
+                          />
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </div>
               )}
-              <input type="file" accept="image/*" multiple onChange={handleImagenesProducto} className="w-full" />
+
+              <select
+                value={nuevoProd.tipoPromo}
+                onChange={(e) => setNuevoProd({ ...nuevoProd, tipoPromo: e.target.value })}
+                className={inputClass}
+              >
+                <option value="oferta">Oferta normal</option>
+                <option value="outlet">Outlet</option>
+                <option value="relampago_contado">Relámpago · Contado</option>
+              </select>
+
+              {nuevoProd.tipoPromo === 'outlet' && (
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min="0"
+                    value={nuevoProd.precioOutlet}
+                    onChange={(e) => setNuevoProd({ ...nuevoProd, precioOutlet: e.target.value })}
+                    placeholder="Precio Outlet"
+                    className={inputClass}
+                  />
+                  <input
+                    type="text"
+                    value={nuevoProd.motivoOutlet}
+                    onChange={(e) => setNuevoProd({ ...nuevoProd, motivoOutlet: e.target.value })}
+                    placeholder="Motivo Outlet"
+                    className={inputClass}
+                  />
+                </div>
+              )}
+
+              {nuevoProd.tipoPromo === 'relampago_contado' && (
+                <input
+                  type="number"
+                  min="0"
+                  value={nuevoProd.precioRelampago}
+                  onChange={(e) => setNuevoProd({ ...nuevoProd, precioRelampago: e.target.value })}
+                  placeholder="Precio Relámpago"
+                  className={inputClass}
+                />
+              )}
+
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                onChange={handleImagenesProducto}
+                className="w-full"
+              />
+
+              <textarea
+                rows={2}
+                value={nuevoProd.descripcion}
+                onChange={(e) => setNuevoProd({ ...nuevoProd, descripcion: e.target.value })}
+                placeholder="Descripción breve"
+                className={inputClass}
+              />
+
               <button
                 type="submit"
-                className={`w-full py-3 rounded-2xl text-xs font-black uppercase cursor-pointer ${tema.botonPrimario}`}
+                className={`w-full py-3 rounded-2xl font-black uppercase cursor-pointer ${tema.botonPrimario}`}
               >
-                {productoEditandoId ? 'Guardar Cambios' : 'Publicar en Demo'}
+                {productoEditandoId ? 'Guardar Cambios' : 'Crear Producto'}
               </button>
             </form>
           </div>
         </div>
       )}
 
-      {/* Modal Rápido Relámpago */}
-      {modalRelampagoProd && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 border-2 border-orange-300 relative space-y-3">
-            <button
-              type="button"
-              onClick={() => setModalRelampagoProd(null)}
-              className="absolute top-4 right-4 bg-slate-100 w-8 h-8 rounded-full font-bold cursor-pointer"
-            >
-              ✕
-            </button>
-            <h3 className="text-lg font-black text-slate-900">🔥 {modalRelampagoProd.nombre}</h3>
-            <form onSubmit={handleConfirmarRelampago} className="space-y-3 text-xs font-bold">
-              <input
-                type="number"
-                required
-                value={precioRelampagoInput}
-                onChange={(e) => setPrecioRelampagoInput(e.target.value)}
-                placeholder="Precio momentáneo ($)"
-                className="w-full bg-orange-50 border border-orange-300 rounded-2xl px-4 py-2.5 text-sm font-black"
-              />
-              <input
-                type="text"
-                pattern="^\d{1,2}:\d{2}$"
-                required
-                value={duracionModalHHMM}
-                onChange={(e) => setDuracionModalHHMM(e.target.value)}
-                placeholder="01:00"
-                className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 font-mono font-black"
-              />
-              <button
-                type="submit"
-                className="w-full bg-orange-600 text-white py-3 rounded-2xl uppercase font-black cursor-pointer"
-              >
-                Activar Relámpago
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Rápido Outlet */}
       {modalOutletProd && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 relative space-y-3">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className={`rounded-3xl max-w-sm w-full p-6 shadow-2xl relative space-y-4 border ${cardClass}`}>
             <button
               type="button"
               onClick={() => setModalOutletProd(null)}
-              className="absolute top-4 right-4 bg-slate-100 w-8 h-8 rounded-full font-bold cursor-pointer"
+              className="absolute top-4 right-4 bg-slate-800 text-white w-8 h-8 rounded-full font-bold cursor-pointer"
             >
               ✕
             </button>
-            <h3 className="text-lg font-black text-slate-900">🏷️ {modalOutletProd.nombre}</h3>
+            <h3 className="text-lg font-black">Configurar Outlet</h3>
             <form onSubmit={handleConfirmarOutlet} className="space-y-3 text-xs font-bold">
               <input
                 type="number"
                 required
+                min="0"
                 value={precioOutletInput}
                 onChange={(e) => setPrecioOutletInput(e.target.value)}
-                placeholder="Precio de rebaja ($)"
-                className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-sm font-black"
+                placeholder="Precio Outlet"
+                className={inputClass}
               />
-              <textarea
-                rows={2}
-                required
+              <input
+                type="text"
                 value={motivoOutletInput}
                 onChange={(e) => setMotivoOutletInput(e.target.value)}
-                placeholder="Motivo (caja dañada, último talle, etc.)"
-                className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-xs font-normal"
+                placeholder="Motivo (ej: Última unidad)"
+                className={inputClass}
               />
               <button
                 type="submit"
-                className={`w-full py-3 rounded-2xl uppercase font-black cursor-pointer ${tema.botonPrimario}`}
+                className={`w-full py-3 rounded-2xl font-black uppercase cursor-pointer ${tema.botonPrimario}`}
               >
-                Publicar en Outlet
+                Aplicar Outlet
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {modalRelampagoProd && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className={`rounded-3xl max-w-sm w-full p-6 shadow-2xl relative space-y-4 border ${cardClass}`}>
+            <button
+              type="button"
+              onClick={() => setModalRelampagoProd(null)}
+              className="absolute top-4 right-4 bg-slate-800 text-white w-8 h-8 rounded-full font-bold cursor-pointer"
+            >
+              ✕
+            </button>
+            <h3 className="text-lg font-black">Activar Oferta Relámpago</h3>
+            <form onSubmit={handleConfirmarRelampago} className="space-y-3 text-xs font-bold">
+              <input
+                type="number"
+                required
+                min="0"
+                value={precioRelampagoInput}
+                onChange={(e) => setPrecioRelampagoInput(e.target.value)}
+                placeholder="Precio contado relámpago"
+                className={inputClass}
+              />
+              <input
+                type="text"
+                value={duracionModalHHMM}
+                onChange={(e) => setDuracionModalHHMM(e.target.value)}
+                placeholder="Duración HH:MM (ej: 01:00)"
+                className={inputClass}
+              />
+              <button
+                type="submit"
+                className={`w-full py-3 rounded-2xl font-black uppercase cursor-pointer ${tema.botonPrimario}`}
+              >
+                Activar Relámpago
               </button>
             </form>
           </div>
@@ -1008,3 +1493,5 @@ export const Demo = () => {
     </div>
   );
 };
+
+export default Demo;

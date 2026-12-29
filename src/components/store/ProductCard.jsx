@@ -20,9 +20,16 @@ const obtenerPrecioVariante = (product, varianteNombre) => {
 
   if (Array.isArray(product?.variantes)) {
     const encontrada = product.variantes.find(
-      (v) => normalizarClave(v?.nombre || v?.talle) === normalizarClave(varianteNombre)
+      (v) =>
+        normalizarClave(typeof v === 'string' ? v : v?.nombre || v?.talle) ===
+        normalizarClave(varianteNombre)
     );
-    if (encontrada && encontrada.precio !== undefined && encontrada.precio !== null) {
+    if (
+      encontrada &&
+      typeof encontrada === 'object' &&
+      encontrada.precio !== undefined &&
+      encontrada.precio !== null
+    ) {
       const num = Number(encontrada.precio);
       if (Number.isFinite(num) && num > 0) return num;
     }
@@ -48,9 +55,16 @@ const obtenerStockVariante = (product, varianteNombre) => {
 
   if (Array.isArray(product?.variantes)) {
     const encontrada = product.variantes.find(
-      (v) => normalizarClave(v?.nombre || v?.talle) === normalizarClave(varianteNombre)
+      (v) =>
+        normalizarClave(typeof v === 'string' ? v : v?.nombre || v?.talle) ===
+        normalizarClave(varianteNombre)
     );
-    if (encontrada && encontrada.stock !== undefined && encontrada.stock !== null) {
+    if (
+      encontrada &&
+      typeof encontrada === 'object' &&
+      encontrada.stock !== undefined &&
+      encontrada.stock !== null
+    ) {
       return Math.max(0, Number(encontrada.stock) || 0);
     }
   }
@@ -130,7 +144,7 @@ export const ProductCard = ({
   const listaVariantes = useMemo(() => {
     if (Array.isArray(product?.variantes) && product.variantes.length > 0) {
       return product.variantes
-        .map((v) => String(v?.nombre || v?.talle || '').trim())
+        .map((v) => (typeof v === 'string' ? v : v?.nombre || v?.talle || '').trim())
         .filter(Boolean);
     }
     if (Array.isArray(product?.talles) && product.talles.length > 0) {
@@ -141,27 +155,39 @@ export const ProductCard = ({
 
   const usaVariantes =
     product?.usaVariantes === true || product?.usaTalles === true || listaVariantes.length > 0;
-  const listaTalles = listaVariantes.length > 0 ? listaVariantes : ['S', 'M', 'L', 'XL', 'XXL'];
+
+  const listaTalles = useMemo(() => {
+    if (listaVariantes.length > 0) return listaVariantes;
+    return usaVariantes ? ['S', 'M', 'L', 'XL', 'XXL'] : [];
+  }, [listaVariantes, usaVariantes]);
 
   const [talleSeleccionado, setTalleSeleccionado] = useState(listaTalles[0] || '');
 
   useEffect(() => {
-    if (usaVariantes && listaTalles.length > 0 && !listaTalles.includes(talleSeleccionado)) {
+    if (!usaVariantes) {
+      setTalleSeleccionado('');
+      return;
+    }
+    if (listaTalles.length > 0 && !listaTalles.includes(talleSeleccionado)) {
       setTalleSeleccionado(listaTalles[0]);
     }
-  }, [usaVariantes, listaTalles, talleSeleccionado]);
+  }, [product?.id, usaVariantes, listaTalles, talleSeleccionado]);
+
+  const tieneMapaStockVariantes =
+    Array.isArray(product?.variantes) ||
+    (product?.stockPorTalle && typeof product.stockPorTalle === 'object');
 
   const tieneStockPorTalle =
     usaVariantes &&
-    product.disponibilidad === 'con_stock' &&
-    (Array.isArray(product?.variantes) ||
-      (product?.stockPorTalle && typeof product.stockPorTalle === 'object'));
+    tieneMapaStockVariantes &&
+    (product.disponibilidad === 'con_stock' ||
+      (product.disponibilidad !== 'normal' && product.disponibilidad !== 'por_pedido'));
 
   const tieneStockNumericoGlobal =
     !tieneStockPorTalle &&
-    product.disponibilidad === 'con_stock' &&
     product.stock !== undefined &&
-    product.stock !== null;
+    product.stock !== null &&
+    (product.disponibilidad === 'con_stock' || product.disponibilidad === 'normal');
 
   const stockTalleActual = tieneStockPorTalle
     ? obtenerStockVariante(product, talleSeleccionado) ?? 0
@@ -176,9 +202,10 @@ export const ProductCard = ({
   const stockDisponibleActivo = tieneStockPorTalle ? stockTalleActual : stockGlobal;
   const tieneControlStockActivo = tieneStockPorTalle || tieneStockNumericoGlobal;
   const sinStock =
-    (tieneStockPorTalle && stockTotalTalles <= 0) ||
-    (tieneStockNumericoGlobal && stockGlobal <= 0);
-  const talleSinStock = tieneStockPorTalle && stockTalleActual <= 0;
+    !esPorPedido &&
+    ((tieneStockPorTalle && stockTotalTalles <= 0) ||
+      (tieneStockNumericoGlobal && stockGlobal <= 0));
+  const talleSinStock = !esPorPedido && tieneStockPorTalle && stockTalleActual <= 0;
 
   const precioBaseGeneral = Number(product.precioOferta || product.precio || 0);
   const precioVarianteSeleccionada = usaVariantes
@@ -215,6 +242,11 @@ export const ProductCard = ({
   const [modalCarruselLocal, setModalCarruselLocal] = useState(false);
   const [carruselLocalIdx, setCarruselLocalIdx] = useState(0);
 
+  useEffect(() => {
+    setImagenActivaIdx(0);
+    setMostrarFicha(false);
+  }, [product?.id]);
+
   const itemsFichaTecnica = useMemo(() => {
     if (Array.isArray(product?.fichaTecnica)) {
       return product.fichaTecnica.filter((item) => item?.clave && item?.valor);
@@ -242,7 +274,10 @@ export const ProductCard = ({
 
   const quantity = cartItem ? cartItem.quantity : 0;
   const alcanzoLimiteStock =
-    tieneControlStockActivo && stockDisponibleActivo !== null && quantity >= stockDisponibleActivo;
+    !esPorPedido &&
+    tieneControlStockActivo &&
+    stockDisponibleActivo !== null &&
+    quantity >= stockDisponibleActivo;
 
   const handleAgregar = () => {
     if (sinStock || talleSinStock || alcanzoLimiteStock) return;
